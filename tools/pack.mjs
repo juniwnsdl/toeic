@@ -102,13 +102,14 @@ export function validate(pack) {
 
 const packs = path.join(dataRoot,'packs');
 export const inbox = path.join(dataRoot,'inbox');
-fs.mkdirSync(packs,{recursive:true}); fs.mkdirSync(inbox,{recursive:true});
+// Hosted deployments run from a read-only code folder and never write packs or the inbox.
+if (!process.env.VERCEL) { fs.mkdirSync(packs,{recursive:true}); fs.mkdirSync(inbox,{recursive:true}); }
 export function readPack(week) {
   assert(isDate(week) && weekOf(week) === week,'주 시작일이 올바르지 않습니다.');
   const f = path.join(packs,'toeic-week-' + week + '.json');
   return fs.existsSync(f) ? validate(JSON.parse(fs.readFileSync(f,'utf8'))) : {version:1,weekStart:week,sessions:[]};
 }
-export const weeks = () => fs.readdirSync(packs).filter(n=>/^toeic-week-\d{4}-\d\d-\d\d\.json$/.test(n)).map(n=>n.slice(11,21)).sort().reverse();
+export const weeks = () => (fs.existsSync(packs) ? fs.readdirSync(packs) : []).filter(n=>/^toeic-week-\d{4}-\d\d-\d\d\.json$/.test(n)).map(n=>n.slice(11,21)).sort().reverse();
 export function parseText(text) {
   assert(typeof text === 'string' && Buffer.byteLength(text) <= maxBytes,'8MB 이하의 JSON 파일을 선택하세요.',413);
   try {return JSON.parse(text.replace(/^\uFEFF/,''));} catch {throw Object.assign(new Error('JSON 문법을 확인하세요. 출제 프롬프트 대신 완성된 .json 파일이 필요합니다.'),{status:422});}

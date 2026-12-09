@@ -3,11 +3,11 @@ import {explanationBody} from './personal-review.js';
 export function showNotebook(app, {me,openProfile,api,esc,onSessionChange}){
  const header='<div class="home-heading"><div><p class="kicker">Notion 학습 기록</p><h1>내 학습 기록</h1></div></div>';
  if(!me){
-   app.innerHTML='<div class="notebook">'+header+'<section class="notebook-prompt"><h2>내 단어장과 오답노트</h2><p>학습자를 선택하고 PIN으로 입장하면 저장해 둔 기록을 볼 수 있어요.</p><button class="primary">학습자 선택</button></section></div>';
+   app.innerHTML='<div class="notebook">'+header+'<section class="notebook-prompt"><h2>내 단어장과 오답노트</h2><p>학습자를 선택하면 저장해 둔 기록을 볼 수 있어요.</p><button class="primary">학습자 선택</button></section></div>';
    app.querySelector('button').onclick=openProfile;
    return;
  }
- app.innerHTML=`<section class="notebook">${header}<div class="notebook-owner"><span data-notebook-name>${esc(me.name)}</span>의 개인 기록 <button class="text-action edit-name" type="button" aria-haspopup="dialog">사용자 관리</button></div>
+ app.innerHTML=`<section class="notebook">${header}<div class="notebook-owner"><span data-notebook-name>${esc(me.name)}</span>의 개인 기록 <button class="text-action edit-name" type="button" aria-haspopup="dialog">사용자 변경</button></div>
    <nav class="review-nav" aria-label="학습 기록 종류"><button data-kind="words" aria-current="page">단어장</button><button data-kind="mistakes">문법 오답노트</button></nav>
    <form class="notebook-filters" role="search"><input type="search" maxlength="120" aria-label="기록 검색"><button type="submit" class="secondary">검색</button>
    <select aria-label="상태별 보기"><option value="">모든 상태</option></select></form>

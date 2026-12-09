@@ -30,7 +30,8 @@ export async function loadWeek(week){
   const entry=cached.get(week);
   if(entry&&entry.until>Date.now())return entry.promise;
   const promise=publishedWeek(week,process.env.NOTION_TOKEN).then(pack=>{
-    if(pack.sessions.length)ingest(pack,{published:true});
+    // The local pack archive needs a writable disk; hosted deployments read the published pack from Notion only.
+    if(pack.sessions.length&&!process.env.VERCEL)ingest(pack,{published:true});
     return pack;
   }).catch(e=>{cached.delete(week);if(e.status)throw e;assert(false,'Notion 연결 또는 첨부 파일 읽기에 실패했습니다.',502);});
   cached.set(week,{until:Date.now()+60000,promise});return promise;

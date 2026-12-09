@@ -5,18 +5,22 @@ import {newReview,selectReview,chooseReview,gradeReview,publicReview,markReviewI
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
-import {createHash, randomBytes, randomInt, scryptSync, timingSafeEqual} from 'node:crypto';
+import {createHash, randomInt} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {root,dataRoot,recordKey,inbox,assert,maxBytes,letters,sessionId,weeks,slots,readPack,ingest,inspection,parseText,readInput,releaseAt,isOpen,kstDate,weekOf,dayNumber,atomicJson,isDate,pm} from './tools/pack.mjs';
 
 const local=path.join(dataRoot,'.local');
-fs.mkdirSync(local,{recursive:true});
-const profileFile=path.join(local,'learners.json');
-const profiles=fs.existsSync(profileFile)?JSON.parse(fs.readFileSync(profileFile,'utf8')):{};
-const tickets=new Map(), throttles=new Map(), inboxState=new Map();
+const profiles={
+  first:{name:process.env.LEARNER_FIRST_NAME||'학습자 1',start:'2026-11-11'},
+  second:{name:process.env.LEARNER_SECOND_NAME||'학습자 2',start:process.env.LEARNER_SECOND_START||'2026-11-11'}
+};
 const accounts=['first','second'];
+const inboxState=new Map();
 const studyLocks=new Map();
+const siteUrl=process.env.TOEIC_SITE_URL||'';
+const siteHosts=new Set([siteUrl,process.env.VERCEL_PROJECT_PRODUCTION_URL,process.env.VERCEL_URL].filter(Boolean)
+  .map(value=>new URL(/^https?:\/\//.test(value)?value:'https://'+value).host));
 async function lockStudy(id){
   const prior=studyLocks.get(id);
   let release;
@@ -25,10 +29,16 @@ async function lockStudy(id){
   await prior;
   return ()=>{release();if(studyLocks.get(id)===next)studyLocks.delete(id);};
 }
-const defaultName=id=>id==='first'?'학습자 1':'학습자 2';
-function profileInfo(id) {return {id,name:profiles[id]?.name || defaultName(id),enrolled:!!profiles[id],owner:id==='first'};}
+const profileInfo=id=>({id,name:profiles[id].name,owner:id==='first'});
 const recordFile=id=>path.join(local,id+'-study.json');
-function records(id) {return id && fs.existsSync(recordFile(id)) ? JSON.parse(fs.readFileSync(recordFile(id),'utf8')) : {};}
+function legacyRecords(id){return fs.existsSync(recordFile(id)) ? JSON.parse(fs.readFileSync(recordFile(id),'utf8')) : {};}
+// Notion holds the attempts once configured; the local file is only a pre-Notion cache.
+function records(id){return id && !studySource() ? legacyRecords(id) : {};}
+function saveRecords(id,data){
+  if(studySource())return;
+  fs.mkdirSync(local,{recursive:true});
+  atomicJson(recordFile(id),data);
+}
 export async function migrateStudyRecords(){
   if(!studySource())return;
   const archives=path.join(dataRoot,'packs','revisions');
@@ -42,23 +52,26 @@ export async function migrateStudyRecords(){
   for(const id of accounts){
     const release=await lockStudy(id);
     try{
-      const data=records(id);
+      const data=legacyRecords(id);
       for(const [revision,a] of Object.entries(data)){
         if(a.pageId&&(a.previous||[]).every(old=>old.pageId))continue;
         const s=versions.get(revision);
         if(!s){console.warn('기존 풀이의 원본 회차를 찾을 수 없습니다:',revision);continue;}
-        data[revision]=await syncAttempts(id,profileInfo(id).name,s,a);
+        data[revision]=await syncAttempts(id,profiles[id].name,s,a);
         atomicJson(recordFile(id),data);
       }
     }finally{release();}
   }
 }
-function access(req) {
-  const key=(req.headers.cookie||'').match(/(?:^|;\s*)toeic_session=([a-f0-9]{64})(?:;|$)/)?.[1];
-  const t=tickets.get(key);
-  if(t && t.expires>Date.now()) return {key,id:t.id};
-  if(t) tickets.delete(key);
-  return {};
+const learnerCookie=/(?:^|;\s*)toeic_learner=(first|second)(?:;|$)/;
+function learnerFrom(req){return (req.headers.cookie||'').match(learnerCookie)?.[1]||null;}
+function setLearnerCookie(res,value,secure){
+  const attributes=['toeic_learner='+value,'Path=/','HttpOnly','SameSite=Lax',value?'Max-Age=31536000':'Max-Age=0'];
+  if(secure)attributes.push('Secure');
+  res.setHeader('Set-Cookie',attributes.join('; '));
+}
+function sameHost(origin,authority){
+  try{return new URL(origin).host===authority;}catch{return false;}
 }
 export function scanInbox() {
   for(const name of fs.readdirSync(inbox).filter(s=>s.toLowerCase().endsWith('.json')).sort()) {
@@ -132,9 +145,13 @@ export async function handleRequest(req,res) {
   try {
     const authority=req.headers.host;
     const localPort=req.socket.localPort;
-    assert(['127.0.0.1:'+localPort,'localhost:'+localPort].includes(authority),'이 PC에서 접속하세요.',403);
-    const url=new URL(req.url,'http://'+authority), route=url.pathname;
+    assert(siteHosts.has(authority)||['127.0.0.1:'+localPort,'localhost:'+localPort].includes(authority),'허용되지 않은 주소로 접속했습니다.',403);
+    const secure=req.headers['x-forwarded-proto']==='https'||siteUrl.startsWith('https://');
+    // Static assets are rewritten under /api/static/ on the hosted deployment.
+    const url=new URL(req.url,'http://'+authority), route=url.pathname.replace(/^\/api\/static(?=\/|$)/,'')||'/';
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+    if(secure)res.setHeader('Strict-Transport-Security','max-age=63072000');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'");
     if(req.method==='GET' && publicFiles.has(route)){
       const [f,type]=publicFiles.get(route);
@@ -149,54 +166,36 @@ export async function handleRequest(req,res) {
       res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(bytes);return;
     }
     if(req.method==='GET'&&route==='/favicon.ico'){res.writeHead(204);res.end();return;}
-    let {id,key}=access(req);
+    const id=learnerFrom(req);
     let result;
     if(req.method==='GET'&&route==='/api/profiles'){
       result={profiles:accounts.map(profileInfo),me:id?profileInfo(id):null};
     }else if(req.method==='GET'&&route==='/api/notebook'){
-      assert(id,'학습자를 선택하고 PIN으로 입장하세요.',401);
+      assert(id,'학습자를 선택하세요.',401);
       result=await readNotebook(id,url.searchParams);
     }else if(req.method==='GET'&&route==='/api/home'){
       result=await directory(url.searchParams.get('week') || weekOf(kstDate()),id);
     }else{
       assert(req.method==='POST' && route.startsWith('/api/'),'페이지를 찾을 수 없습니다.',404);
       const origin=req.headers.origin;
-      assert(!origin || origin==='http://'+authority,'이 PC의 학습 화면에서 요청하세요.',403);
+      assert(!origin || sameHost(origin,authority),'이 학습 화면에서 요청하세요.',403);
       const b=await body(req);
-      if(route==='/api/login') {
-        assert(accounts.includes(b.id) && typeof b.pin==='string' && /^\d{4,12}$/.test(b.pin),'숫자 4~12자리 PIN을 입력하세요.');
-        const old=profiles[b.id], attempt=throttles.get(b.id);
-        assert(!attempt || attempt.count<10 || Date.now()>attempt.until,'잠시 후 PIN을 다시 입력하세요.',429);
-        if(!old) {
-          assert(b.create===true && typeof b.name==='string' && b.name.trim().length>0 && b.name.trim().length<=24,'처음 사용하는 학습자의 이름과 PIN을 설정하세요.');
-          const salt=randomBytes(16).toString('hex');
-          const p={name:b.name.trim(),salt,hash:scryptSync(b.pin,salt,32).toString('hex'),start:b.id==='first'?'2026-11-11':kstDate()};
-          atomicJson(profileFile,{...profiles,[b.id]:p});profiles[b.id]=p;
-        }else if(!timingSafeEqual(scryptSync(b.pin,old.salt,32),Buffer.from(old.hash,'hex'))) {
-          const active=attempt && Date.now()<attempt.until;
-          throttles.set(b.id,{count:(active?attempt.count:0)+1,until:Date.now()+120000});
-          assert(false,'PIN을 다시 확인하세요.',401);
-        }
-        throttles.delete(b.id);if(key) tickets.delete(key);key=randomBytes(32).toString('hex');tickets.set(key,{id:b.id,expires:Date.now()+7*86400000});
-        res.setHeader('Set-Cookie','toeic_session='+key+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800');result={me:profileInfo(b.id)};
-      }else if(route==='/api/logout'){
-        tickets.delete(key);res.setHeader('Set-Cookie','toeic_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');result={ok:true};
+      if(route==='/api/learner'){
+        assert(accounts.includes(b.id),'학습자를 선택하세요.');
+        setLearnerCookie(res,b.id,secure);result={me:profileInfo(b.id)};
+      }else if(route==='/api/learner-clear'){
+        setLearnerCookie(res,'',secure);result={ok:true};
       }else{
-        assert(id,'학습자를 선택하고 PIN으로 입장하세요.',401);
-        if(route==='/api/profile-name'){
-          assert(id===b.viewer,'학습자가 바뀌었습니다. 다시 로그인해 주세요.',409);
-          assert(typeof b.name==='string'&&b.name.trim().length>0&&b.name.trim().length<=24,'이름을 1~24자로 입력해 주세요.');
-          const updated={...profiles[id],name:b.name.trim()};
-          atomicJson(profileFile,{...profiles,[id]:updated});profiles[id]=updated;
-          result={me:profileInfo(id)};
-        }else if(route==='/api/notebook-status'){
+        assert(id,'학습자를 선택하세요.',401);
+        if(route==='/api/notebook-status'){
           assert(b.viewer===id,'학습자가 바뀌었습니다. 화면을 새로고침해 주세요.',409);
           result=await updateWordStatus(id,b.entry,b.status);
         }else if(route==='/api/notebook-save'){
           unlock=await lockStudy(id);
           assert(b.viewer===id,'학습자가 바뀌었습니다. 화면을 새로고침해 주세요.',409);
           const session=await getSession(b.id);
-          const revision=recordKey(session), attempt=records(id)[revision];
+          const revision=recordKey(session);
+          const attempt=studySource()?await syncAttempts(id,profiles[id].name,session,undefined):records(id)[revision];
           assert(attempt?.submitted && b.started===attempt.started,'이 회차의 채점 결과를 다시 열어 주세요.',409);
           const day=dayNumber(profiles[id].start,session.date);
           result=await saveNotebook(id,session,attempt,day,b.kind,b.index);
@@ -206,9 +205,10 @@ export async function handleRequest(req,res) {
           if(target){
             const entry=b.kind+'-'+b.index;
             const saved=target.notebookSaved||=[];
-            if(!saved.includes(entry)){saved.push(entry);atomicJson(recordFile(id),latest);}
+            if(!saved.includes(entry)){saved.push(entry);saveRecords(id,latest);}
           }
         }else if(['/api/inspect','/api/import'].includes(route)){
+          assert(!process.env.NOTION_TOKEN,'Notion 연결 배포에서는 Notion 주간 데이터 소스에 배포 완료 문제팩을 등록하세요.',403);
           assert(id==='first','문제팩 등록은 첫 번째 학습자가 관리합니다.',403);
           if(route==='/api/inspect'){const {combined,...summary}=inspection(b.pack);result=summary;}
           else result=ingest(b.pack);
@@ -290,13 +290,13 @@ export async function handleRequest(req,res) {
             if(a.review?.quiz&&b.includeReview===true){gradeReview(a.review.quiz);reviewChanged=true;}
           }
           if(studySource()&&persist)await writeAttempt(id,profiles[id].name,s,a,reviewChanged);
-          atomicJson(recordFile(id),data);
+          saveRecords(id,data);
           if(route==='/api/review-open'&&b.section==='rc'&&a.review?.rc&&!a.review.rc.issued){
             try{
               await markReviewIssues(id,s,a.review.rc);
               a.review.rc.issued=true;
               if(studySource())await writeAttempt(id,profiles[id].name,s,a,true);
-              atomicJson(recordFile(id),data);
+              saveRecords(id,data);
             }catch(e){result.warning='오답노트 출제 횟수 반영 대기 · '+e.message;}
           }
           if(!personal)result=view(s,a,day);

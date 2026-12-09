@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [{ "source": "/((?!api/).*)", "destination": "/api/static/$1" }],
+  "functions": {
+    "api/[...route].mjs": {
+      "includeFiles": "public/**",
+      "maxDuration": 30
+    }
+  }
+}

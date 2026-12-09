@@ -15,8 +15,7 @@ const weekday=d=>['일','월','화','수','목','금','토'][new Date(d).getUTCD
 const shift=(d,n)=>new Date(Date.parse(d)+86400000*n).toISOString().slice(0,10);
 function page(){return location.hash.slice(1).split('/')[0]||'home';}
 const accountEvents=typeof BroadcastChannel==='function'?new BroadcastChannel('reading-desk-account'):null;
-accountEvents?.addEventListener('message',event=>{
-  if(event.data?.type==='rename'){applyName(event.data);return;}
+accountEvents?.addEventListener('message',()=>{
   if(dialog.open)dialog.close();
   study=null;pending=null;report=null;
   if(page()==='study')location.hash='home';else refresh();
@@ -30,18 +29,7 @@ function setNav(route){
  $('#profile-name').textContent=home?.me?.name||'학습자 선택';
  $('#profile').setAttribute('aria-label',home?.me?home.me.name+' · 사용자 관리':'학습자 선택');
 }
-function applyName({id,name}){
- const profile=home?.profiles?.find(p=>p.id===id);
- if(!profile)return;
- profile.name=name;
- const choice=Array.from($('#accounts').querySelectorAll('input')).find(input=>input.value===id);
- if(choice)choice.nextElementSibling.textContent=name;
- if(home.me?.id!==id)return;
- home.me.name=name;
- setNav(page());
- const notebookName=app.querySelector('[data-notebook-name]');
- if(notebookName)notebookName.textContent=name;
-}
+
 const slotName=slot=>slot==='AM'?'오전':'저녁';
 const monthDay=date=>Number(date.slice(5,7))+'월 '+Number(date.slice(-2))+'일';
 const num=value=>String(value).padStart(2,'0');
@@ -133,31 +121,13 @@ async function inspectText(text){
 }
 function openLogin(callback=null,owner=false){
  afterLogin=callback;
- const editing=Boolean(home.me&&!callback&&!owner);
- dialog.dataset.mode=editing?'manage':'login';
  const choices=home.profiles.filter(p=>!owner||p.owner);
- const id=editing?home.me.id:choices[0].id;
- dialog.dataset.account=id;
- const showChoices=!editing&&choices.length>1;
- $('#account-picker').hidden=!showChoices;
- $('#accounts').innerHTML=showChoices?choices.map(p=>`<label class="account-choice"><input type="radio" name="account" value="${esc(p.id)}" ${p.id===id?'checked':''}><span>${esc(p.name)}</span></label>`).join(''):'';
- $('#logout').hidden=!editing;
- setLoginFields();if(!dialog.open)dialog.showModal();
- if(editing){$('#learner-name').focus();$('#learner-name').select();}
-}
-function editingOwnName(){return dialog.dataset.mode==='manage';}
-function setLoginFields(){
- const profile=home.profiles.find(p=>p.id===dialog.dataset.account),editing=editingOwnName();
- const nameInput=$('#learner-name'),pin=$('#pin');
- $('#profile-title').textContent=editing?'사용자 관리':'학습자 입장';
- $('#name-label').hidden=profile.enrolled&&!editing;nameInput.disabled=$('#name-label').hidden;
- nameInput.required=!nameInput.disabled;nameInput.value=profile.name;
- $('#pin-label').hidden=editing;pin.disabled=editing;pin.value='';
- $('#profile-submit').textContent=editing?'이름 저장':'입장하기';
+ const selected=choices.some(p=>p.id===home.me?.id)?home.me.id:choices[0].id;
+ $('#accounts').innerHTML=choices.map(p=>`<label class="account-choice"><input type="radio" name="account" value="${esc(p.id)}" ${p.id===selected?'checked':''}><span>${esc(p.name)}</span></label>`).join('');
+ $('#login-info').textContent='이 기기에서 사용할 학습자를 고르세요. 선택은 이 브라우저에 기억됩니다.';
  $('#login-error').textContent='';
- $('#login-info').textContent=editing?'':profile.enrolled?'이 PC에 설정한 개인 PIN을 입력하세요.':'첫 입장입니다. 이 PC에서 사용할 이름과 숫자 4~12자리 PIN을 설정하세요.';
+ if(!dialog.open)dialog.showModal();
 }
-$('#accounts').onchange=event=>{dialog.dataset.account=event.target.value;setLoginFields();};
 $('.close').onclick=()=>dialog.close();
 async function openProfile(){
  if(work)return;
@@ -165,23 +135,15 @@ async function openProfile(){
  catch(e){notify(e.message);}
 }
 $('#profile').onclick=openProfile;
-$('#logout').onclick=async()=>{try{await answerWrites;await api('logout',{});accountEvents?.postMessage('changed');dialog.close();study=null;report=null;pending=null;location.hash='home';await refresh();}catch(e){notify(e.message);}};
-$('#login-form').onsubmit=async e=>{e.preventDefault();const id=dialog.dataset.account;
- if(editingOwnName()){
-   const field=$('#learner-name'),name=field.value.trim(),form=e.currentTarget;
-   if(!name){$('#login-error').textContent='사용자 이름을 입력해 주세요.';field.focus();return;}
-   if(form.inert)return;
-   form.inert=true;
-   try{
-     const {me}=await api('profile-name',{viewer:id,name});
-     applyName(me);accountEvents?.postMessage({type:'rename',id:me.id,name:me.name});
-     dialog.close();notify('사용자 이름을 저장했어요.');
-   }catch(err){$('#login-error').textContent=err.message;}
-   finally{form.inert=false;}
-   return;
- }
- try{await api('login',{id,pin:$('#pin').value,name:$('#learner-name').value,create:!home.profiles.find(p=>p.id===id).enrolled});
- accountEvents?.postMessage('changed');dialog.close();study=null;report=null;pending=null;const cb=afterLogin;afterLogin=null;await refresh();if(cb)await cb();}catch(err){$('#login-error').textContent=err.message;}};
+$('#login-form').onsubmit=async e=>{e.preventDefault();
+ const id=new FormData(e.currentTarget).get('account');
+ if(!id)return;
+ try{
+   await api('learner',{id});
+   accountEvents?.postMessage('changed');dialog.close();study=null;report=null;pending=null;
+   const cb=afterLogin;afterLogin=null;await refresh();if(cb)await cb();
+ }catch(err){$('#login-error').textContent=err.message;}
+};
 const partTitles={P5:'단문 빈칸 채우기',P6:'장문 빈칸 채우기',P7S:'단일 지문',P7M:'복수 지문'};
 const partNumbers={P5:'5',P6:'6',P7S:'7',P7M:'7'};
 let answerWrites=Promise.resolve();

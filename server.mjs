@@ -342,3 +342,5 @@ if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.
     migrateStudyRecords().catch(e=>console.error('기존 풀이 동기화:',e.message));
   });
 }
+
+export default handleRequest;

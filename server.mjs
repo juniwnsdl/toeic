@@ -147,7 +147,7 @@ export async function handleRequest(req,res) {
   try {
     const authority=req.headers.host;
     const localPort=req.socket.localPort;
-    const devPreview=hostFlag>=0&&/\.v0\.build(:\d+)?$/.test(authority);
+    const devPreview=hostFlag>=0&&/^(?:[a-z0-9-]+\.v0\.build|sb-[a-z0-9]+\.vercel\.run)(?::\d+)?$/.test(authority);
     assert(siteHosts.has(authority)||devPreview||['127.0.0.1:'+localPort,'localhost:'+localPort].includes(authority),'허용되지 않은 주소로 접속했습니다.',403);
     const secure=req.headers['x-forwarded-proto']==='https'||siteUrl.startsWith('https://');
     // Static assets are rewritten under /api/static/ on the hosted deployment.

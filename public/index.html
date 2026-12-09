@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#fafaf7">
+  <title>Reading Desk · TOEIC RC</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a href="#app" class="skip">본문으로 건너뛰기</a>
+  <header class="masthead">
+    <div class="bar">
+      <nav aria-label="주 메뉴"><a href="#home" id="nav-home">학습 홈</a><a href="#notebook" id="nav-notebook">내 학습 기록</a><a href="#packs" id="nav-packs">문제팩 관리</a></nav>
+      <button id="profile" class="who" aria-haspopup="dialog" aria-controls="login"><span class="user-icon" aria-hidden="true"></span><span id="profile-name">학습자 선택</span></button>
+    </div>
+  </header>
+  <main id="app" tabindex="-1"><p class="loading">주간 리딩을 불러오는 중…</p></main>
+  <dialog id="login" aria-labelledby="profile-title">
+    <form id="login-form">
+      <div class="row"><h2 id="profile-title">학습자 입장</h2><button class="close" type="button" aria-label="닫기">×</button></div>
+      <fieldset id="account-picker" hidden><legend>사용자 선택</legend><div id="accounts"></div></fieldset>
+      <label id="name-label">사용자 이름 설정<input id="learner-name" maxlength="24" autocomplete="off"></label>
+      <label id="pin-label">개인 PIN<input id="pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" required minlength="4" maxlength="12" autocomplete="off"></label>
+      <p id="login-info" class="muted"></p><p id="login-error" class="error" role="status"></p>
+      <button id="profile-submit" class="primary" type="submit">입장하기</button><button type="button" id="logout" class="quiet">로그아웃</button>
+    </form>
+  </dialog>
+  <div id="notice" role="status" aria-live="polite"></div>
+</body>
+</html>

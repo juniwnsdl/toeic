@@ -1,3 +1,4 @@
+import {locate} from './highlights.mjs';
 import {assert,recordKey} from './pack.mjs';
 
 const databases = {
@@ -154,20 +155,22 @@ export async function notionWithRetry(...args){
     return notion(...args);
   }
 }
-export async function reviewRows(user,kind){
+export async function reviewRows(user,kind,expressionsOnly=false){
   assert(Object.hasOwn(databases,user)&&['words','mistakes'].includes(kind),'학습 기록을 확인해 주세요.',403);
   const schema=await schemaFor(databases[user][kind],kind,notionWithRetry);
   const wanted=kind==='words'?'미암기':'복습 필요';
   assert(['select','status','multi_select'].includes(schema.statusType),'Notion의 '+schema.status+' 속성을 확인해 주세요.',409);
   const filter={property:schema.status,[schema.statusType]:{[schema.statusType==='multi_select'?'contains':'equals']:wanted}};
+  if(expressionsOnly&&(!schema.props['기록 유형']||!schema.props['뜻']))return [];
+  const queryFilter=expressionsOnly?{and:[filter,{property:'기록 유형',rich_text:{equals:'단어·숙어'}},{property:'뜻',rich_text:{is_not_empty:true}}]}:filter;
   const rows=[];
   let cursor;
   do{
-    const page=await notionWithRetry('data_sources/'+schema.id+'/query',{filter,page_size:100,...(cursor?{start_cursor:cursor}:{})});
+    const page=await notionWithRetry('data_sources/'+schema.id+'/query',{filter:queryFilter,page_size:100,...(cursor?{start_cursor:cursor}:{})});
     for(const row of page.results){
       if(row.archived||row.in_trash||row.parent?.data_source_id!==schema.id)continue;
       const p=row.properties;
-      rows.push({...summary(row,schema),raw:valueOf(p['문제 원문']),key:valueOf(p['정답']),why:valueOf(p['오답 이유']),
+      rows.push({...summary(row,schema),entryType:valueOf(p['기록 유형']),raw:valueOf(p['문제 원문']),key:valueOf(p['정답']),why:valueOf(p['오답 이유']),
         formula:valueOf(p['문법 공식']),extraExample:valueOf(p['추가 예문']),count:p['복습 출제 횟수']?.formula?.number??0});
     }
     cursor=page.has_more?page.next_cursor:null;
@@ -191,6 +194,15 @@ export async function recordReviewIssue(user,itemId,key){
 }
 function studyNote(session,attempt,kind,index){
   assert(Number.isInteger(index)&&index>=0,'저장할 항목을 선택해 주세요.',400);
+  if(kind==='highlight'){
+    const mark=attempt.highlights?.find(m=>m.key===index);
+    assert(mark,'형광펜 표시를 다시 확인하세요.',409);
+    const {text,source}=locate(session,mark.field);
+    const sentences=[...new Intl.Segmenter('en',{granularity:'sentence'}).segment(text)];
+    const example=sentences.filter(v=>v.index<mark.end&&v.index+v.segment.length>mark.start).map(v=>v.segment).join('').trim();
+    return {db:'mistakes',title:mark.quote,highlight:true,fields:{'기록 유형':'단어·숙어','문제 원문':example,
+      '출처 위치':recordKey(session)+' · '+source+' · '+mark.field+' · '+mark.start+'–'+mark.end}};
+  }
   if(kind==='word'||kind==='expression'){
     const word=(kind==='word'?session.words:session.collocations)[index];
     assert(word,'단어 또는 표현을 찾을 수 없습니다.',404);
@@ -220,17 +232,29 @@ export async function saveNotebook(user,session,attempt,day,kind,index){
   assert(attempt?.submitted,'RC를 제출한 후 저장할 수 있어요.',409);
   const note=studyNote(session,attempt,kind,index);
   const database=databases[user][note.db];
-  const key=JSON.stringify([database,note.title,note.meaning]);
+  const key=JSON.stringify([database,note.title,note.fields?.['출처 위치'],note.meaning]);
   if(saving.has(key))return saving.get(key);
   const pending=insertNote(database,note,session.date,day);
   saving.set(key,pending);
   try{return await pending;}finally{saving.delete(key);}
 }
 async function insertNote(database,note,date,day){
-  const schema=await schemaFor(database,note.db);
+  let schema=await schemaFor(database,note.db);
+  if(note.highlight){
+    const missing={};
+    for(const name of ['기록 유형','뜻','출처 위치']){
+      if(!schema.props[name])missing[name]={rich_text:{}};
+      else assert(schema.props[name].type==='rich_text',name+' 속성의 텍스트 유형을 확인하세요.',409);
+    }
+    if(Object.keys(missing).length){
+      await notionWithRetry('data_sources/'+schema.id,{properties:missing},'PATCH');
+      schemaCache.delete(database);
+      schema=await schemaFor(database,note.db);
+    }
+  }
   const titleFilter={property:schema.title,title:{equals:note.title}};
   const hasMeaning=note.meaning&&schema.props['뜻']?.type==='rich_text';
-  const filter=hasMeaning?{and:[titleFilter,{property:'뜻',rich_text:{equals:note.meaning}}]}:titleFilter;
+  const filter=note.highlight?{and:[titleFilter,{property:'출처 위치',rich_text:{equals:note.fields['출처 위치']}}]}:hasMeaning?{and:[titleFilter,{property:'뜻',rich_text:{equals:note.meaning}}]}:titleFilter;
   const matches=await notion('data_sources/'+schema.id+'/query',{filter,page_size:1});
   if(matches.results.length)return {already:true};
   const properties={[schema.title]:{title:richText(note.title)}};

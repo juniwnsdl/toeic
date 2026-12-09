@@ -1,6 +1,7 @@
+import {editHighlight} from './tools/highlights.mjs';
 import {loadWeek} from './tools/notion.mjs';
 import {readNotebook,saveNotebook,updateWordStatus} from './tools/notebook.mjs';
-import {source as studySource,syncAttempts,weekProgress,writeAttempt} from './tools/study-records.mjs';
+import {source as studySource,syncAttempts,weekProgress,writeNotes,writeAttempt} from './tools/study-records.mjs';
 import {newReview,selectReview,chooseReview,gradeReview,publicReview,markReviewIssues} from './tools/personal-review.mjs';
 import http from 'node:http';
 import path from 'node:path';
@@ -12,8 +13,8 @@ import {root,dataRoot,recordKey,inbox,assert,maxBytes,letters,sessionId,weeks,sl
 
 const local=path.join(dataRoot,'.local');
 const profiles={
-  first:{name:process.env.LEARNER_FIRST_NAME||'학습자 1',start:'2026-11-11'},
-  second:{name:process.env.LEARNER_SECOND_NAME||'학습자 2',start:process.env.LEARNER_SECOND_START||'2026-11-11'}
+  first:{name:process.env.LEARNER_FIRST_NAME||'준이',start:'2026-11-11'},
+  second:{name:process.env.LEARNER_SECOND_NAME||'어진',start:process.env.LEARNER_SECOND_START||'2026-11-11'}
 };
 const accounts=['first','second'];
 const inboxState=new Map();
@@ -95,7 +96,9 @@ async function directory(week,id) {
   const sessions=slots(week).map(s=>{
     const key=sessionId(s), supplied=data.sessions.find(x=>sessionId(x)===key), attempt=remote[key]||(supplied&&progress[recordKey(supplied)]);
     const original=hasLocalPaper && !process.env.NOTION_TOKEN && !supplied && key==='2026-12-07-AM' && isOpen(s);
-    return {...s,id:key,rc:supplied?.rc.length??(original?17:0),words:supplied?.words.length??0,quiz:supplied?.newQuiz.length??0,difficulty:supplied?.difficulty??(original?'중급+':null),
+    const partCounts={};
+    for(const question of supplied?.rc??[])partCounts[question.part]=(partCounts[question.part]||0)+1;
+    return {...s,id:key,partCounts,rc:supplied?.rc.length??(original?17:0),words:supplied?.words.length??0,quiz:supplied?.newQuiz.length??0,difficulty:supplied?.difficulty??(original?'중급+':null),
       originalUrl:original?'/TOEIC-Day27-RC.html':null,
       release:releaseAt(s),state:original?'source':!supplied?'missing':!isOpen(s)?'locked':attempt?.submitted?'done':attempt?'started':'open',
       score:attempt?.submitted?attempt.score:null};
@@ -119,7 +122,7 @@ function pool(s) {
   });
 }
 function view(s,a,day) {
-  const base={id:sessionId(s),day,difficulty:s.difficulty,lastQuestion:a.lastQuestion,previousScores:(a.previous||[]).map(p=>p.score),started:a.started,submitted:a.submitted,answers:a.answers,
+  const base={highlights:a.highlights||[],id:sessionId(s),day,difficulty:s.difficulty,lastQuestion:a.lastQuestion,previousScores:(a.previous||[]).map(p=>p.score),started:a.started,submitted:a.submitted,answers:a.answers,
     passages:s.passages.map(p=>a.submitted?p:{id:p.id,en:p.en}),
     rc:s.rc.map(q=>a.submitted?q:{no:q.no,part:q.part,stemEn:q.stemEn,passageIds:q.passageIds,options:q.options.map(o=>({en:o.en}))})};
   if(a.submitted) Object.assign(base,{score:a.score,words:s.words,collocations:s.collocations,notebookSaved:a.notebookSaved||[],
@@ -134,6 +137,8 @@ async function body(req) {
   return v;
 }
 const publicFiles=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/style.css',['style.css','text/css']]]);
+publicFiles.set('/highlights.js',['highlights.js','text/javascript']);
+publicFiles.set('/keep-going.svg',['keep-going.svg','image/svg+xml']);
 publicFiles.set('/notebook.js',['notebook.js','text/javascript']);
 publicFiles.set('/personal-review.js',['personal-review.js','text/javascript']);
 const hasLocalPaper=fs.existsSync(path.join(root,'public','TOEIC-Day27-RC.html'));
@@ -204,11 +209,11 @@ export async function handleRequest(req,res) {
           result=await saveNotebook(id,session,attempt,day,b.kind,b.index);
           // Another request may have saved an item or started a retake during the Notion call.
           const latest=records(id), current=latest[revision];
-          const target=current?.started===attempt.started?current:current?.previous?.find(a=>a.started===attempt.started);
+          const target=studySource()?attempt:current?.started===attempt.started?current:current?.previous?.find(a=>a.started===attempt.started);
           if(target){
             const entry=b.kind+'-'+b.index;
             const saved=target.notebookSaved||=[];
-            if(!saved.includes(entry)){saved.push(entry);saveRecords(id,latest);}
+            if(!saved.includes(entry)){saved.push(entry);if(studySource())await writeNotes(target);else saveRecords(id,latest);}
           }
         }else if(['/api/inspect','/api/import'].includes(route)){
           assert(!process.env.NOTION_TOKEN,'Notion 연결 배포에서는 Notion 주간 데이터 소스에 배포 완료 문제팩을 등록하세요.',403);
@@ -217,7 +222,7 @@ export async function handleRequest(req,res) {
           else result=ingest(b.pack);
         }else{
           const personal=['/api/review-open','/api/review-answer','/api/review-submit'].includes(route);
-          assert(personal||['/api/open','/api/retake','/api/answer','/api/submit','/api/quiz-answer','/api/quiz-submit'].includes(route),'요청을 찾을 수 없습니다.',404);
+          assert(personal||['/api/highlight','/api/open','/api/retake','/api/answer','/api/submit','/api/quiz-answer','/api/quiz-submit'].includes(route),'요청을 찾을 수 없습니다.',404);
           if(personal)assert(b.viewer===id&&Number.isSafeInteger(b.started)&&['rc','quiz'].includes(b.section),'학습자와 복습 영역을 다시 확인해 주세요.',409);
           const s=await getSession(b.id);
           const revision=recordKey(s);
@@ -245,7 +250,11 @@ export async function handleRequest(req,res) {
           data[revision]=a;
           let reviewChanged=false;
           let persist=route!=='/api/open'||!a.pageId;
-          if(personal){
+          if(route==='/api/highlight'){
+            assert(b.viewer===id&&a.started===b.started,'학습자와 회차를 확인하세요.',409);
+            assert(Array.isArray(b.changes)&&b.changes.length>0&&b.changes.length<=100,'표시할 항목을 확인하세요.');
+            for(const change of b.changes)editHighlight(s,a,change);
+          }else if(personal){
             assert(b.started===a.started&&(b.section==='rc'||a.submitted),'먼저 해당 회차를 열어 주세요.',409);
             let bank=a.review?.[b.section];
             if(route==='/api/review-open'){
@@ -292,7 +301,10 @@ export async function handleRequest(req,res) {
             a.quizScore=a.quiz.filter((q,i)=>q.optionIds?q.optionIds[letters.indexOf(a.quizAnswers[i])]===q.correctId:q.answer===a.quizAnswers[i]).length;a.quizSubmitted=Date.now();
             if(a.review?.quiz&&b.includeReview===true){gradeReview(a.review.quiz);reviewChanged=true;}
           }
-          if(studySource()&&persist)await writeAttempt(id,profiles[id].name,s,a,reviewChanged);
+          if(studySource()&&persist){
+            if(route==='/api/highlight'&&a.pageId)await writeNotes(a);
+            else await writeAttempt(id,profiles[id].name,s,a,reviewChanged);
+          }
           saveRecords(id,data);
           if(route==='/api/review-open'&&b.section==='rc'&&a.review?.rc&&!a.review.rc.issued){
             try{
@@ -302,7 +314,7 @@ export async function handleRequest(req,res) {
               saveRecords(id,data);
             }catch(e){result.warning='오답노트 출제 횟수 반영 대기 · '+e.message;}
           }
-          if(!personal)result=view(s,a,day);
+          if(!personal)result=route==='/api/highlight'?{highlights:a.highlights}:view(s,a,day);
         }
       }
     }
@@ -323,24 +335,32 @@ if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.
   const timer=setInterval(scanInbox,5000);
   timer.unref();
   const server=http.createServer(handleRequest);
+  let triedFreePort=false;
   server.on('error',async e=>{
-    clearInterval(timer);
-    if(e.code==='EADDRINUSE'){
+    if(e.code==='EADDRINUSE' && !triedFreePort){
       const address='http://127.0.0.1:'+port+'/';
       try{
         const response=await fetch(address,{redirect:'error',signal:AbortSignal.timeout(2500)});
-        if(response.ok && (await response.text()).includes('<title>Reading Desk · TOEIC RC</title>')){
-          openStudyHome(address);return;
+        if(response.ok && (await response.text()).includes('<title>Keep going · TOEIC</title>')){
+          clearInterval(timer);openStudyHome(address);return;
         }
       }catch{}
-      console.error('포트 '+port+'가 사용 중이며 기존 TOEIC 홈페이지에 연결할 수 없습니다.');
-    }else console.error(e.message);
+      if(host==='127.0.0.1'){
+        triedFreePort=true;
+        console.log('포트 '+port+'가 사용 중이어서 빈 포트에서 TOEIC 홈페이지를 엽니다.');
+        server.listen(0,host);
+        return;
+      }
+    }
+    clearInterval(timer);
+    console.error(e.message);
     process.exitCode=1;
   });
-  server.listen(port,host,()=>{
+  server.once('listening',()=>{
     openStudyHome('http://127.0.0.1:'+server.address().port+'/');
     migrateStudyRecords().catch(e=>console.error('기존 풀이 동기화:',e.message));
   });
+  server.listen(port,host);
 }
 
 export default handleRequest;

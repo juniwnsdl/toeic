@@ -1,3 +1,4 @@
+import {paintHighlights,setupHighlighter} from './highlights.js';
 import {mountPersonalReview} from './personal-review.js';
 const $=s=>document.querySelector(s);
 const app=$('#app'), dialog=$('#login'), letters='ABCD';
@@ -32,6 +33,7 @@ function setNav(route){
 
 const slotName=slot=>slot==='AM'?'오전':'저녁';
 const monthDay=date=>Number(date.slice(5,7))+'월 '+Number(date.slice(-2))+'일';
+const shortDate=date=>Number(date.slice(5,7))+'. '+Number(date.slice(-2))+'.';
 const num=value=>String(value).padStart(2,'0');
 const arrow='<span aria-hidden="true">→</span>';
 function weekSchedule(rows){
@@ -41,10 +43,10 @@ function weekSchedule(rows){
      const active=['open','started','done','source'].includes(s.state);
      const title=slotName(s.slot)+' '+s.release.slice(11,16);
      const label=s.state==='locked'?'공개 예정':s.state==='started'?'이어서 풀기':s.state==='done'?'결과 보기':s.state==='open'?'풀기':stateText[s.state];
-     const body=`<span class="entry-time">${title}</span><span class="entry-count">${s.rc?s.rc+'문항':'—'}</span><span class="entry-status">${label}${active?arrow:''}</span>`;
+     const body=`<span class="entry-time">${s.release.slice(11,16)}${s.rc?` <span class="entry-count">· ${s.rc}문항</span>`:''}</span><span class="entry-status">${label}${active?arrow:''}</span>`;
      return active?`<button class="entry live" data-study="${esc(s.id)}" aria-label="${weekday(date)}요일 ${title} ${label}">${body}</button>`:`<div class="entry">${body}</div>`;
    }).join('');
-   return `<li class="agenda-day${today?' is-today':''}"><div class="day-date"><time datetime="${date}">${date.slice(-2)}</time><span>${weekday(date)}요일</span>${today?'<small>오늘</small>':''}</div><div class="entries">${entries}</div></li>`;
+   return `<li class="agenda-day${today?' is-today':''}"><div class="day-date"><time datetime="${date}"${today?' aria-current="date"':''}>${shortDate(date)} ${weekday(date)}</time></div><div class="entries">${entries}</div></li>`;
  }).join('');
 }
 let todayCache;
@@ -71,7 +73,15 @@ function todayPractice(){
    const label=session.state==='started'?'이어서 풀기':session.state==='done'?'풀이 결과 보기':'문제 풀기';
    action=`<button class="cover-action" data-study="${esc(session.id)}">${label}${arrow}</button>`;
  }
- return `<section class="welcome"><div><p class="today-label">오늘의 회차</p><h1>${title}</h1></div>${action}</section>`;
+ let subtitle='';
+ if(session && !session.originalUrl){
+   const labels={P5:'Part 5 단문 빈칸',P6:'Part 6 장문 빈칸',P7S:'Part 7 단일 지문',P7M:'Part 7 복수 지문'};
+   const breakdown=Object.entries(labels).filter(([part])=>session.partCounts?.[part])
+     .map(([part,label])=>label+' '+session.partCounts[part]+'문항').join(' · ');
+   subtitle=`<p class="muted">RC ${session.rc}문항${breakdown?' · '+breakdown:''}</p>
+     <p class="muted">리딩 끝에는 내 오답노트에서 최대 2문제를 다시 풀어요. 제출 후 단어 퀴즈 ${session.quiz}문항에는 내 단어장 복습이 최대 5개 더해져요.</p>`;
+ }
+ return `<section class="welcome"><div><p class="today-label">오늘의 회차${session?' · '+monthDay(session.date):''}</p><h1>${title}</h1>${subtitle}</div>${action}</section>`;
 }
 function progressHome(){
  const rows=home.sessions,registered=rows.filter(s=>s.rc&&s.state!=='source');
@@ -79,15 +89,16 @@ function progressHome(){
  const graded=finished.filter(s=>Number.isFinite(s.score));
  const totalGraded=graded.reduce((sum,s)=>sum+s.rc,0);
  const correct=graded.reduce((sum,s)=>sum+s.score,0);
- const accuracy=home.me&&totalGraded?Math.round(100*correct/totalGraded)+'%':'—';
+ const noSubmission='<small>아직 제출 전</small>';
+ const accuracy=home.me&&totalGraded?Math.round(100*correct/totalGraded)+'%':finished.length?'<small>집계 전</small>':noSubmission;
  const end=shift(home.week,6);
  const range=`${home.week.slice(0,4)}. ${fmt(home.week)} – ${end.slice(0,4)===home.week.slice(0,4)?fmt(end):end.replaceAll('-','.')}`;
  const weekTitle=home.week<=home.today&&home.today<=end?'이번 주 학습 현황':'주간 학습 현황';
  app.innerHTML=`<div class="dashboard">
-   <section class="week-summary"><h2>${weekTitle} <span class="summary-dates">(${range})</span></h2><dl class="week-stats">
+   <section class="week-summary"><h2>${weekTitle} <span class="summary-dates">(${shortDate(home.week)} – ${shortDate(end)})</span></h2><dl class="week-stats">
    <div><dt>등록 회차</dt><dd>${registered.length}<small> / ${rows.length}회</small></dd></div>
    <div><dt>전체 문항</dt><dd>${rows.reduce((n,s)=>n+s.rc,0)}<small>문항</small></dd></div>
-   <div><dt>학습 완료</dt><dd>${home.me?finished.length:'—'}${home.me?'<small>회</small>':''}</dd></div>
+   <div><dt>학습 완료</dt><dd>${home.me&&finished.length?finished.length+'<small>회</small>':noSubmission}</dd></div>
    <div><dt>평균 정답률</dt><dd>${accuracy}</dd></div></dl></section>
    ${todayPractice()}
    <section class="schedule week-layout"><div class="weeknav">
@@ -158,23 +169,68 @@ function questionGroups(items){
  return [...groups.values()];
 }
 function passageMarkup(p,index,multiple,submitted,expand){
- return `<div class="passage">${multiple?'<p class="doc-label">지문 '+(index+1)+'</p>':''}<div class="passage-text" lang="en">${esc(p.en)}</div>${submitted?`<details class="translation"${expand?' open':''}><summary>지문 번역</summary><p>${esc(p.ko)}</p></details>`:''}</div>`;
+ return `<div class="passage">${multiple?'<p class="doc-label">지문 '+(index+1)+'</p>':''}<div class="passage-text" data-highlight-field="p:${study.passages.indexOf(p)}" lang="en">${esc(p.en)}</div>${submitted?`<details class="translation"${expand?' open':''}><summary>지문 번역</summary><p>${esc(p.ko)}</p></details>`:''}</div>`;
 }
 function solution(q,expand){
  const evidence=q.evidence.map(e=>`<blockquote><span lang="en">${esc(e.quoteEn)}</span><p>${esc(e.quoteKo)}</p></blockquote>`).join('');
  return `<details class="solution"${expand?' open':''}><summary>한국어 해설</summary><div class="explanation"><p>${esc(q.stemKo)}</p><p class="tip">${esc(q.tipKo)}</p><dl>${q.options.map((o,i)=>`<div><dt>${letters[i]}</dt><dd>${esc(o.ko)}<small>${esc(o.whyKo)}</small></dd></div>`).join('')}</dl>${evidence?'<h4>지문 근거</h4>'+evidence:''}</div></details>`;
 }
-function selectionFor(s,view){
- s.noteSelections??={};
- return s.noteSelections[view]??={keys:new Set(),message:''};
+function selectionFor(s){
+ if(!s.notePanel){
+   const keys=new Set();
+   s.notePanel={keys,message:''};
+ }
+ return s.notePanel;
 }
 function noteCheckbox(kind,index,label,name){
  return `<label class="note-choice"><input type="checkbox" data-note="${kind}" data-item="${index}" aria-label="${esc(name)}"><span>${esc(label)}</span><small lang="ko" hidden>저장됨</small></label>`;
 }
 function noteToolbar(){
- const label=section==='rc'?'오답노트':'단어장';
- return `<div class="note-toolbar" hidden><label class="note-choice"><input type="checkbox" id="all-notes">전체 선택</label><button type="button" class="primary" id="save-notes" disabled>Notion ${label}에 저장</button><p role="status" class="note-feedback"></p></div>`;
+ const final=section==='quiz'&&study.quizSubmitted;
+ const nextView=section==='rc'?'words':'quiz';
+ const nextLabel=section==='rc'?'단어·표현 보기':study.quizSubmitted?'단어 퀴즈 결과 보기':'단어 퀴즈로 가기';
+ const save='<button type="button" id="save-notes" disabled class="'+(final?'primary':'secondary')+'">지금 저장</button>';
+ const details='<details class="note-basket"><summary>담은 항목</summary><div class="basket-items"></div><label class="note-choice"><input type="checkbox" id="all-notes">화면 항목 전체 선택</label>'+(study.submitted&&!final?save:'')+'</details>';
+ const action=study.submitted&&section!=='quiz'?'<button type="button" class="primary" data-view="'+nextView+'">'+nextLabel+' →</button>':final? save+'<a class="secondary" href="#home" id="finish-study">학습 홈으로</a>':'';
+ return '<section class="note-collection"><div class="ink-list"></div><div class="note-toolbar study-actions">'+details+'<div class="study-next">'+action+'</div><p role="status" class="note-feedback"></p></div></section>';
 }
+function basketLabel(key){
+ const [kind,index]=key.split('-');
+ if(kind==='mistake')return study.rc[index].no+'번 오답 · '+study.rc[index].stemEn;
+ if(kind==='highlight')return study.highlights.find(m=>String(m.key)===index)?.quote;
+ return (kind==='word'?study.words:study.collocations)?.[index]?.en;
+}
+function drawInk(){
+ const box=app.querySelector('.ink-list');
+ if(!box)return;
+ const marks=study.highlights||[], open=box.firstElementChild?.open;
+ box.innerHTML=marks.length?`<details ${open?'open':''}><summary>형광펜 친 표현 (${marks.length})</summary><p class="micro">체크를 해제하면 형광펜은 남고 오답노트에는 저장되지 않아요. ×를 누르면 형광펜이 지워지고 저장할 목록에서도 빠져요.</p>${marks.map(m=>`<div class="ink-row">${noteCheckbox('highlight',m.key,m.quote,m.quote+' 저장 선택')}<small>${esc(m.source)}</small><button type="button" data-erase="${m.key}" aria-label="${esc(m.quote)} 형광펜 지우기">×</button></div>`).join('')}</details>`:'';
+ paintHighlights(app,marks);
+}
+let inkBatch;
+function changeInk(action){
+ const s=study,viewer=home.me?.id;
+ if(!s||!viewer||work||s.savingNotes)return;
+ if(inkBatch?.study===s&&inkBatch.changes.length<100){inkBatch.changes.push(action);return;}
+ const batch={study:s,changes:[action]};
+ inkBatch=batch;
+ const ready=new Promise(resolve=>setTimeout(resolve,250));
+ answerWrites=answerWrites.then(async()=>{
+   await ready;
+   if(inkBatch===batch)inkBatch=null;
+   try{
+     const result=await api('highlight',{id:s.id,viewer,started:s.started,changes:batch.changes});
+     const panel=selectionFor(s);
+     s.highlights=result.highlights;
+     for(const change of batch.changes){
+       const key='highlight-'+change.key;
+       if(change.action==='add')panel.keys.add(key);else panel.keys.delete(key);
+     }
+     if(study===s&&page()==='study'){drawInk();syncNotePanel();}
+   }catch(e){notify(e.message);}
+ });
+}
+setupHighlighter(app,changeInk);
 function review(q,quiz,chosen){
  const wrong=chosen!==q.answer;
  if(!quiz)return solution(q,wrong);
@@ -190,7 +246,7 @@ function renderQuestion(q,index,quiz,chosen,done){
  const options=q.options.map((o,i)=>{
    const letter=letters[i],selected=chosen===letter,correct=done&&q.answer===letter;
    const words=esc(quiz?o:o.en);
-   const text=`<span class="option-letter" aria-hidden="true">${letter}</span><span${quiz&&q.forward?'':' lang="en"'}>${words}</span>`;
+   const text=`<span class="option-letter" aria-hidden="true">${letter}</span><span${quiz?'':' data-highlight-field="o:'+index+':'+i+'"'}${quiz&&q.forward?'':' lang="en"'}>${words}</span>`;
    if(done)return `<div class="option reviewed ${correct?'correct':selected?'incorrect':''}">${text}${correct||selected?`<small>${correct?(selected?'내 답 · 정답':'정답'):'내 답 · 오답'}</small>`:''}</div>`;
    return `<label class="option"><input type="radio" name="q-${index}" value="${letter}" data-index="${index}" aria-label="${letter}. ${words}" ${selected?'checked':''}>${text}</label>`;
  }).join('');
@@ -199,7 +255,7 @@ function renderQuestion(q,index,quiz,chosen,done){
  const verdict=!chosen?'미응답':chosen===q.answer?'정답':'오답';
  const addMistake=gradedRC&&chosen!==q.answer?noteCheckbox('mistake',index,'오답노트에 담기',no+'번 오답노트에 담기'):'';
  const header=gradedRC?`<div class="graded-question-bar"><div>${number}<span class="question-result ${chosen===q.answer?'':'unanswered'}">${verdict}</span></div>${addMistake}</div>`:number;
- return `<article class="question" id="item-${index}" tabindex="-1"><div class="question-title${gradedRC?' graded-question-title':''}">${header}<h3 id="stem-${index}" ${quiz&&!q.forward?'':'lang="en"'}>${esc(label)}</h3></div><div class="choices" ${done?'':'role="radiogroup" aria-labelledby="stem-'+index+'"'}>${options}</div>${done?`<div class="answer-review">${quiz&&!chosen?'<span class="unanswered">미응답</span>':''}${review(q,quiz,chosen)}</div>`:''}</article>`;
+ return `<article class="question" id="item-${index}" tabindex="-1"><div class="question-title${gradedRC?' graded-question-title':''}">${header}<h3 id="stem-${index}" ${quiz?'':'data-highlight-field="q:'+index+'"'} ${quiz&&!q.forward?'':'lang="en"'}>${esc(label)}</h3></div><div class="choices" ${done?'':'role="radiogroup" aria-labelledby="stem-'+index+'"'}>${options}</div>${done?`<div class="answer-review">${quiz&&!chosen?'<span class="unanswered">미응답</span>':''}${review(q,quiz,chosen)}</div>`:''}</article>`;
 }
 function questionPage(){
  if(!study)return;
@@ -212,7 +268,7 @@ function questionPage(){
  const history=s.previousScores?.length?`<p class="micro">이전 RC 점수 · ${s.previousScores.map(v=>v+'/'+s.rc.length).join(', ')}</p>`:'';
  const nav=s.submitted?`<nav aria-label="제출 후 학습" class="review-nav">${[['rc','문제와 해설'],['words','단어·표현'],['quiz','단어 퀴즈']].map(([key,label])=>`<button data-view="${key}" ${section===key?'aria-current="page"':''}>${label}</button>`).join('')}</nav>`:'';
  const heading=`${back}<header class="exam-heading"><p class="kicker">Day ${s.day} <i></i> ${monthDay(date)} (${weekday(date)}) <i></i> ${slotName(s.id.slice(-2))}</p><h1>${title}</h1>${score}${history}</header>${nav}`;
- if(vocab){app.innerHTML=`<div class="exam">${heading}${noteToolbar()}<section class="word-section"><h2>신규 단어 <small>${s.words.length}</small></h2>${vlist(s.words,'word')}</section><section class="word-section"><h2>콜로케이션 <small>${s.collocations.length}</small></h2>${vlist(s.collocations,'expression')}</section></div>`;syncNotePanel();return;}
+ if(vocab){app.innerHTML=`<div class="exam">${heading}<section class="word-section"><h2>신규 단어 <small>${s.words.length}</small></h2>${vlist(s.words,'word')}</section><section class="word-section"><h2>함께 자주 쓰는 표현 <small>${s.collocations.length}</small></h2>${vlist(s.collocations,'expression')}</section>${noteToolbar()}</div>`;drawInk();syncNotePanel();return;}
  const count=answers.filter(Boolean).length;
  const toolbar=done?(quiz?`<div class="quiz-result">퀴즈 결과 <strong>${s.quizScore} / ${items.length}</strong></div>`:''):`<div class="exam-progress"><span id="response-count">${count} / ${items.length} 응답</span><progress id="progress" max="${items.length}" value="${count}" aria-label="응답 진행률"></progress><button class="text-action" id="first-blank" ${count===items.length?'disabled':''}>미응답으로 ↓</button></div>`;
  const question=i=>renderQuestion(items[i],i,quiz,answers[i],done);
@@ -223,18 +279,18 @@ function questionPage(){
    const passages=g.passages.map((id,i)=>passageMarkup(docs.get(id),i,g.passages.length>1,done,expand)).join('');
    return `<section class="part"><div class="part-heading"><div><h2 lang="en">Part ${partNumbers[g.part]}</h2><span>${partTitles[g.part]}</span></div><small>${range}번</small></div>${passages?'<div class="reading">'+passages+'</div>':''}${g.indices.map(question).join('')}</section>`;
  }).join('');
- const footer=done?'<footer class="exam-end"><a class="secondary" href="#home">주간 리딩으로</a></footer>':`<footer class="exam-end"><p id="save-status" class="micro" role="status">${count?'답안 저장됨':'보기 선택 시 자동 저장'}</p><button id="submit" class="primary" ${quiz&&count!==items.length?'disabled':''}>제출하고 채점하기 ${arrow}</button></footer>`;
- app.innerHTML=`<div class="exam">${heading}${toolbar}${done?noteToolbar():''}${body}<section class="personal-review" aria-label="개인 복습"></section>${footer}</div>`;
+ const footer=done?'':`<footer class="exam-end"><p id="save-status" class="micro" role="status">${count?'답안 저장됨':'보기 선택 시 자동 저장'}</p><button id="submit" class="primary" ${quiz&&count!==items.length?'disabled':''}>${quiz?'단어 퀴즈 채점하기':'제출하고 채점하기'} ${arrow}</button></footer>`;
+ app.innerHTML=`<div class="exam">${heading}${toolbar}${body}<section class="personal-review" aria-label="개인 복습"></section>${noteToolbar()}${footer}</div>`;
  mountPersonalReview(app.querySelector('.personal-review'),{api,esc,viewer:home.me.id,study:s,section,done,enqueue:action=>{answerWrites=answerWrites.then(action);}});
- if(done)syncNotePanel();
+ drawInk();syncNotePanel();
 }
 function vlist(rows,kind){return `<dl class="word-list">${rows.map((w,i)=>`<div><dt lang="en">${noteCheckbox(kind,i,w.en,w.en+' 선택')}</dt><dd>${esc(w.ko)}<p lang="en">${esc(w.exampleEn)}</p></dd></div>`).join('')}</dl>`;}
 const noteKey=input=>input.dataset.note+'-'+input.dataset.item;
 function syncNotePanel(){
  const bar=app.querySelector('.note-toolbar');
  if(!bar||!study)return;
- const inputs=app.querySelectorAll('input[data-note]'), panel=selectionFor(study,section);
- bar.hidden=!inputs.length;
+ const inputs=app.querySelectorAll('input[data-note]'), panel=selectionFor(study);
+ bar.hidden=!study.submitted&&!inputs.length&&!panel.keys.size;
  let available=0, selected=0;
  for(const input of inputs){
    const key=noteKey(input), saved=study.notebookSaved?.includes(key);
@@ -248,13 +304,26 @@ function syncNotePanel(){
  const all=bar.querySelector('#all-notes'), button=bar.querySelector('#save-notes');
  all.disabled=available===0||!!study.savingNotes;all.checked=available>0&&selected===available;
  all.indeterminate=selected>0&&selected<available;
- button.disabled=!selected||!!study.savingNotes;
- button.textContent=study.savingNotes===panel?'저장 중…':section==='rc'&&selected?'선택한 '+selected+'개 저장':'Notion '+(section==='rc'?'오답노트':'단어장')+'에 저장'+(selected?' ('+selected+'개)':'');
- bar.querySelector('[role=status]').textContent=panel.message;
+ const keys=[...panel.keys], total=keys.length, final=section==='quiz'&&study.quizSubmitted;
+ const counts=[['오답',keys.filter(k=>k.startsWith('mistake-')).length],['단어',keys.filter(k=>/^(word|expression)-/.test(k)).length],['형광펜 표현',keys.filter(k=>k.startsWith('highlight-')).length]];
+ const basket=bar.querySelector('.note-basket');
+ basket.querySelector('summary').textContent=final&&total?counts.filter(([,n])=>n).map(([label,n])=>label+' '+n+'개').join(' · '):'담은 항목 '+total+'개';
+ basket.querySelector('.basket-items').innerHTML=keys.map(key=>'<label class="note-choice"><input type="checkbox" checked data-basket="'+esc(key)+'" '+(study.savingNotes?'disabled':'')+'><span>'+esc(basketLabel(key))+'</span></label>').join('');
+ all.parentElement.hidden=!available;
+ if(button){
+   button.disabled=!total||!!study.savingNotes;
+   button.hidden=!total;
+   button.textContent=study.savingNotes?'저장 중…':final?'선택한 '+total+'개 학습 노트에 저장':'지금 저장';
+ }
+ const homeLink=bar.querySelector('#finish-study');
+ if(homeLink)homeLink.hidden=!!total;
+ const nextButton=bar.querySelector('.study-next [data-view]');
+ if(nextButton)nextButton.disabled=!!study.savingNotes;
+ bar.querySelector('[role=status]').textContent=panel.message||(total&&!final?(study.submitted?'퀴즈 후 한 번에 저장해요.':'RC 제출 후 저장할 수 있어요.'):'');
 }
 function selectNotes(input){
  if(!study||study.savingNotes)return;
- const panel=selectionFor(study,section);
+ const panel=selectionFor(study);
  const inputs=input.id==='all-notes'?app.querySelectorAll('input[data-note]:enabled'):[input];
  for(const box of inputs){
    if(input.checked)panel.keys.add(noteKey(box));else panel.keys.delete(noteKey(box));
@@ -262,7 +331,7 @@ function selectNotes(input){
  panel.message='';syncNotePanel();
 }
 async function storeSelectedNotes(){
- const s=study, viewer=home.me.id, route=location.hash, panel=selectionFor(s,section);
+ const s=study, viewer=home.me.id, route=location.hash, panel=selectionFor(s);
  if(s.savingNotes||!panel.keys.size)return;
  const keys=[...panel.keys], saved=s.notebookSaved??=[];
  const current=()=>study===s&&home?.me?.id===viewer&&location.hash===route;
@@ -294,7 +363,7 @@ async function storeSelectedNotes(){
  }finally{
    s.savingNotes=null;
    const counts=[added&&('저장 '+added+'개'),existing&&('이미 저장됨 '+existing+'개'),panel.keys.size&&('미저장 '+panel.keys.size+'개')].filter(Boolean);
-   panel.message=counts.join(' · ')+(reason?' — '+reason:'');
+   panel.message=added&&!existing&&!reason&&!panel.keys.size?added+'개를 저장했어요.':counts.join(' · ')+(reason?' — '+reason:'');
    if(current())syncNotePanel();
  }
 }
@@ -334,6 +403,14 @@ function saveChoice(input){
  });
 }
 app.addEventListener('change',event=>{
+ if(event.target.matches('input[data-basket]')){
+   if(!study.savingNotes){
+     const panel=selectionFor(study);
+     panel.keys.delete(event.target.dataset.basket);panel.message='';
+     syncNotePanel();app.querySelector('.note-basket summary')?.focus({preventScroll:true});
+   }
+   return;
+ }
  if(event.target.matches('input[data-note],#all-notes')){selectNotes(event.target);return;}
  const input=event.target.closest('input[data-index]');
  if(input&&!work)saveChoice(input);
@@ -373,7 +450,8 @@ async function refresh(){
 app.addEventListener('click',async event=>{
  const el=event.target.closest('button');
  if(!el||el.disabled||work)return;
- if(el.id==='save-notes'){await storeSelectedNotes();return;}
+ if(el.dataset.erase){changeInk({action:'remove',key:Number(el.dataset.erase)});return;}
+ if(el.id==='save-notes'){await answerWrites;await storeSelectedNotes();return;}
  if(el.id==='retry'){await refresh();return;}
  if(el.dataset.week){
    const step=el.dataset.week;week=shift(week,Number(step));await refresh();
@@ -413,7 +491,7 @@ app.addEventListener('click',async event=>{
      if(blanks&&!confirm('미응답('+blanks+')은 오답으로 채점됩니다. 제출할까요?'))return;
      const next=await api(quiz?'quiz-submit':'submit',{id:s.id,started:s.started,includeReview});
      if(location.hash!==route||study!==s)return;
-     study=next;notify('채점 결과를 저장했습니다.');
+     next.notePanel=s.notePanel;study=next;notify(quiz?'단어 퀴즈 채점이 완료됐어요.':'RC 채점이 완료됐어요.');
    }
    questionPage();window.scrollTo(0,0);app.focus({preventScroll:true});
  }catch(err){notify(err.message);}

@@ -90,8 +90,12 @@ export function wordItems(rows,session,seed){
 
 export async function selectReview(user,section,s){
   const seed=[user,sessionId(s),digest(s),section];
-  const rows=await reviewRows(user,section==='rc'?'mistakes':'words');
-  if(section==='quiz')return {items:wordItems(rows,s,seed)};
+  if(section==='quiz'){
+    const words=await reviewRows(user,'words');
+    const expressions=await reviewRows(user,'mistakes',true);
+    return {items:wordItems([...words,...expressions.map(r=>({...r,example:r.raw}))],s,seed)};
+  }
+  const rows=(await reviewRows(user,'mistakes')).filter(r=>r.entryType!=='단어·숙어');
   const selected=[],seen=new Set(s.rc.map(q=>norm(q.stemEn)+'|'+q.options.map(o=>norm(o.en)).join('|')));
   let unreadable=0;
   for(const row of ranked(rows,seed)){

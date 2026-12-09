@@ -9,15 +9,16 @@ const eq=(field,value)=>({property:field,rich_text:{equals:value}});
 const key=(user,id,version,started)=>[user,id,version,started].join('/');
 const reviewField='개인 복습';
 const reviewSchemas=new Map();
-async function ensureReviewField(){
+async function ensureReviewField(fieldName=reviewField){
   const id=source();
-  if(!reviewSchemas.has(id))reviewSchemas.set(id,(async()=>{
+  const cacheKey=id+fieldName;
+  if(!reviewSchemas.has(cacheKey))reviewSchemas.set(cacheKey,(async()=>{
     const schema=await request('data_sources/'+id);
-    const field=schema.properties[reviewField];
-    if(field){assert(field.type==='rich_text','풀이 기록 DB의 개인 복습 속성은 텍스트여야 합니다.',409);return;}
-    await request('data_sources/'+id,{properties:{[reviewField]:{rich_text:{}}}},'PATCH');
-  })().catch(e=>{reviewSchemas.delete(id);throw e;}));
-  await reviewSchemas.get(id);
+    const field=schema.properties[fieldName];
+    if(field){assert(field.type==='rich_text',fieldName+' 속성은 텍스트여야 합니다.',409);return;}
+    await request('data_sources/'+id,{properties:{[fieldName]:{rich_text:{}}}},'PATCH');
+  })().catch(e=>{reviewSchemas.delete(cacheKey);throw e;}));
+  await reviewSchemas.get(cacheKey);
 }
 
 export async function queryRows(user,filters=[]){
@@ -36,6 +37,11 @@ export function decode(row,user,s){
   const started=Number(attemptId.split('/').at(-1));
   assert(attemptId===key(user,id,version,started)&&Number.isSafeInteger(started)&&started>0,'풀이 ID를 확인해 주세요.',409);
   const a={started,pageId:row.id,answers:JSON.parse(read(p['RC 답안'])),submitted:Date.parse(p['RC 제출 시각'].date?.start)||null,lastQuestion:p['RC 마지막 문항'].number};
+  if(p['형광펜 표시']?.rich_text){
+    const notes=JSON.parse(read(p['형광펜 표시'])||'{}');
+    a.highlights=notes.marks||[];
+    a.notebookSaved=notes.saved||[];
+  }
   const review=p[reviewField]?.rich_text&&read(p[reviewField]);
   if(review)a.review=JSON.parse(review);
   if(a.submitted){
@@ -65,7 +71,7 @@ export async function syncAttempts(user,name,s,local){
   }
   for(const old of local?[...(local.previous||[]),local]:[]){
     const remote=byStart.get(old.started);
-    if(remote){remote.notebookSaved=old.notebookSaved;continue;}
+    if(remote){remote.notebookSaved??=old.notebookSaved;continue;}
     assert(!old.pageId,'이전에 연결한 풀이 행을 찾을 수 없습니다. Notion 기록을 확인해 주세요.',409);
     await writeAttempt(user,name,s,old);
     byStart.set(old.started,old);
@@ -74,6 +80,15 @@ export async function syncAttempts(user,name,s,local){
   const current=all.pop();
   if(current)current.previous=all.map(({previous,...a})=>a);
   return current;
+}
+async function noteProperties(a){
+  const value=rich(JSON.stringify({marks:a.highlights||[],saved:a.notebookSaved||[]}));
+  assert(value.rich_text.length<=100,'이 회차의 형광펜 저장 공간이 가득 찼어요.',422);
+  await ensureReviewField('형광펜 표시');
+  return {'형광펜 표시':value};
+}
+export async function writeNotes(a){
+  await request('pages/'+a.pageId,{properties:await noteProperties(a)},'PATCH');
 }
 export async function writeAttempt(user,name,s,a,reviewChanged=false){
   const id=sessionId(s),version=digest(s);
@@ -87,6 +102,9 @@ export async function writeAttempt(user,name,s,a,reviewChanged=false){
     '단어 퀴즈 상태':{select:{name:a.quizSubmitted?'제출 완료':a.quizAnswers?.some(Boolean)?'풀이 중':'시작 전'}},
     '단어 퀴즈 점수':{number:a.quizScore??null},'단어 퀴즈 제출 시각':date(a.quizSubmitted)
   };
+  if(!a.pageId&&a.highlights?.length){
+    Object.assign(props,await noteProperties(a));
+  }
   if(a.review&&(reviewChanged||!a.pageId)){
     await ensureReviewField();
     props[reviewField]=rich(JSON.stringify(a.review));

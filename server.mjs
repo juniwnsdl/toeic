@@ -139,13 +139,16 @@ publicFiles.set('/personal-review.js',['personal-review.js','text/javascript']);
 const hasLocalPaper=fs.existsSync(path.join(root,'public','TOEIC-Day27-RC.html'));
 if(hasLocalPaper)publicFiles.set('/TOEIC-Day27-RC.html',['TOEIC-Day27-RC.html','text/html']);
 const port=Number(process.env.PORT||4317);
+const hostFlag=process.argv.indexOf('--host');
+const host=hostFlag>=0&&process.argv[hostFlag+1]?process.argv[hostFlag+1]:(process.env.HOST||'127.0.0.1');
 export async function handleRequest(req,res) {
   let unlock;
   const fail=(status,message)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify({error:message}));};
   try {
     const authority=req.headers.host;
     const localPort=req.socket.localPort;
-    assert(siteHosts.has(authority)||['127.0.0.1:'+localPort,'localhost:'+localPort].includes(authority),'허용되지 않은 주소로 접속했습니다.',403);
+    const devPreview=hostFlag>=0&&/\.v0\.build(:\d+)?$/.test(authority);
+    assert(siteHosts.has(authority)||devPreview||['127.0.0.1:'+localPort,'localhost:'+localPort].includes(authority),'허용되지 않은 주소로 접속했습니다.',403);
     const secure=req.headers['x-forwarded-proto']==='https'||siteUrl.startsWith('https://');
     // Static assets are rewritten under /api/static/ on the hosted deployment.
     const url=new URL(req.url,'http://'+authority), route=url.pathname.replace(/^\/api\/static(?=\/|$)/,'')||'/';
@@ -334,7 +337,7 @@ if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.
     }else console.error(e.message);
     process.exitCode=1;
   });
-  server.listen(port,'127.0.0.1',()=>{
+  server.listen(port,host,()=>{
     openStudyHome('http://127.0.0.1:'+server.address().port+'/');
     migrateStudyRecords().catch(e=>console.error('기존 풀이 동기화:',e.message));
   });

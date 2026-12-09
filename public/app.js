@@ -429,4 +429,4 @@ setInterval(async()=>{
    if(JSON.stringify([current.sessions,current.today,current.me,current.packSource,current.todaysSessions])!==JSON.stringify([home.sessions,home.today,home.me,home.packSource,home.todaysSessions])){home=current;setNav('home');progressHome();}
  }catch{}
 },10000);
-refresh();
+refresh().then(()=>{if(!home?.me)openProfile();});

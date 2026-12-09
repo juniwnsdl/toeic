@@ -1,0 +1,9 @@
+/.local/
+.env*
+!.env.example
+/inbox/
+/packs/
+/public/TOEIC-Day27-RC.html
+node_modules/
+*.zip
+*.tmp

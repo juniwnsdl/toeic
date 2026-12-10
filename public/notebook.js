@@ -1,22 +1,24 @@
 import {explanationBody} from './personal-review.js';
 
-export function showNotebook(app, {me,openProfile,api,esc,onSessionChange}){
- const header='<div class="home-heading"><div><p class="kicker">Notion 학습 기록</p><h1>내 학습 기록</h1></div></div>';
+export function showNotebook(app, {me,openProfile,api,esc,pronunciationButton,onSessionChange}){
+ const header=owner=>`<header class="notebook-heading"><p class="kicker">Notion 학습 기록</p><div><h1>내 학습 기록</h1>${owner}</div></header>`;
  if(!me){
-   app.innerHTML='<div class="notebook">'+header+'<section class="notebook-prompt"><h2>내 단어장과 오답노트</h2><p>학습자를 선택하면 저장해 둔 기록을 볼 수 있어요.</p><button class="primary">학습자 선택</button></section></div>';
+   app.innerHTML='<div class="notebook">'+header('')+'<section class="notebook-prompt"><h2>내 단어장과 오답노트</h2><p>학습자를 선택하면 저장해 둔 기록을 볼 수 있어요.</p><button class="primary">학습자 선택</button></section></div>';
    app.querySelector('button').onclick=openProfile;
    return;
  }
- app.innerHTML=`<section class="notebook">${header}<div class="notebook-owner"><span data-notebook-name>${esc(me.name)}</span>의 개인 기록 <button class="text-action edit-name" type="button" aria-haspopup="dialog">사용자 변경</button></div>
+ const owner=`<div class="notebook-owner"><span data-notebook-name>${esc(me.name)}</span>의 개인 기록 <button class="text-action edit-name" type="button" aria-haspopup="dialog">사용자 변경</button></div>`;
+ app.innerHTML=`<section class="notebook">${header(owner)}
    <nav class="review-nav" aria-label="학습 기록 종류"><button data-kind="words" aria-current="page">단어장</button><button data-kind="mistakes">문법 오답노트</button></nav>
-   <form class="notebook-filters" role="search"><input type="search" maxlength="120" aria-label="기록 검색"><button type="submit" class="secondary">검색</button>
-   <select aria-label="상태별 보기"><option value="">모든 상태</option></select></form>
-   <p class="notebook-count" role="status"></p><div class="notebook-rows"></div>
+   <form class="notebook-filters" role="search"><div class="notebook-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="5"/><path d="m14 14 5 5"/></svg><input type="search" maxlength="120" aria-label="기록 검색"></div><button type="submit" class="primary">검색</button>
+   <select aria-label="상태별 보기"><option value="">모든 상태</option></select><p class="notebook-count" role="status"></p></form>
+   <div class="notebook-rows"></div>
    <button class="secondary more" type="button" hidden>더 보기</button></section>`;
  const root=app.firstElementChild, search=root.querySelector('input[type=search]'), status=root.querySelector('select'),
        result=root.querySelector('.notebook-rows'), count=root.querySelector('[role=status]'), more=root.querySelector('.more');
  let kind='words', query='',next=null,shown=0,version=0;
  const active=()=>root.isConnected&&location.hash.split('/')[0]==='#notebook';
+ const complete=value=>value==='암기 완료'||value==='복습 완료';
  function rowMarkup(row){
    const editor=kind==='words'&&status.options.length>1
      ? '<label>암기 상태 <select class="word-status" data-saved="'+esc(row.status)+'">'+
@@ -25,7 +27,12 @@ export function showNotebook(app, {me,openProfile,api,esc,onSessionChange}){
        '</select></label> <small class="word-feedback" role="status"></small>' : '';
    const countLabel=kind==='mistakes'&&Number.isInteger(row.reviewCount)?'복습 출제 '+row.reviewCount+'회':'';
    const meta=[row.day&&'Day '+row.day,row.date?.slice(0,10),countLabel].filter(Boolean).map(esc).join(' · ');
-   return `<details class="note" data-entry="${esc(row.id)}"><summary><div><strong>${esc(row.title||'제목 없음')}</strong>${row.meaning?'<p>'+esc(row.meaning)+'</p>':''}</div><div class="note-meta"><span>${esc(row.status)}</span><small>${meta}</small></div></summary><div class="note-content">${editor}${row.example?'<div><h3>예문</h3><p lang="en">'+esc(row.example)+'</p></div>':''}<div class="note-body"></div></div></details>`;
+   const audio=kind==='words'?pronunciationButton(row.title):'';
+   const example=row.example?`<div><h3>예문</h3><p class="pronunciation-line"><span lang="en">${esc(row.example)}</span>${kind==='words'?pronunciationButton(row.example,'예문 듣기'):''}</p></div>`:'';
+   const badge=`<span class="note-status${complete(row.status)?' is-complete':''}">${esc(row.status)}</span>`;
+   const words=kind==='words';
+   const entry=`<details class="note" data-entry="${esc(row.id)}"><summary><div class="note-title"><div><strong${words?' lang="en"':''}>${esc(row.title||'제목 없음')}</strong>${words?'':badge}</div>${row.meaning?'<p>'+esc(row.meaning)+'</p>':''}</div><div class="note-meta">${words?badge:''}<small>${meta}</small></div></summary><div class="note-content">${editor}${example}<div class="note-body"></div></div></details>`;
+   return words?`<div class="word-entry${audio?' has-audio':''}">${entry}${audio}</div>`:entry;
  }
  function databaseError(err){
    return err.status===404?'대시보드를 사용하려면 TOEIC 서버 창을 닫고 Start-TOEIC.cmd를 다시 실행해 주세요.':err.message;
@@ -57,7 +64,7 @@ export function showNotebook(app, {me,openProfile,api,esc,onSessionChange}){
      if(!active()||ticket!==version)return;
      if(err.status===401){onSessionChange();return;}
      count.textContent=databaseError(err);
-     const retry=document.createElement('button');retry.className='text-action';retry.textContent='다시 불러오기';retry.onclick=()=>load(append);
+     const retry=document.createElement('button');retry.type='button';retry.className='text-action';retry.textContent='다시 불러오기';retry.onclick=()=>load(append);
      count.append(' ',retry);
    }
  }
@@ -76,7 +83,7 @@ export function showNotebook(app, {me,openProfile,api,esc,onSessionChange}){
       const explanation=toggle<0?'':explanationBody(data.lines.slice(toggle+1).join('\n'),answer,esc);
       content.innerHTML=extra+lines.map(t=>'<p>'+esc(t)+'</p>').join('')+explanation+
        (data.partial?'<p class="micro">추가 내용은 Notion 원문에서 확인할 수 있어요.</p>':'')+
-       (!extra&&!data.lines.length&&!note.querySelector('[lang=en]')?'<p class="micro">추가로 작성된 내용이 없어요.</p>':'')+
+       (!extra&&!data.lines.length&&!note.querySelector('.note-content [lang=en]')?'<p class="micro">추가로 작성된 내용이 없어요.</p>':'')+
        '<a class="text-action" href="https://app.notion.com/p/'+encodeURIComponent(note.dataset.entry.replaceAll('-',''))+'" target="_blank" rel="noopener noreferrer">Notion 원문 열기 ↗</a>';
      content.dataset.loaded='done';
    }catch(err){
@@ -97,7 +104,8 @@ export function showNotebook(app, {me,openProfile,api,esc,onSessionChange}){
      if(!active()||!validViewer(data))return;
      if(kind==='words'&&status.value&&status.value!==data.status){await load();return;}
      select.dataset.saved=data.status;
-     note.querySelector('.note-meta span').textContent=data.status;
+     const badge=note.querySelector('.note-status');
+     badge.textContent=data.status;badge.classList.toggle('is-complete',complete(data.status));
      feedback.textContent='Notion에 저장됨';
    }catch(err){
      select.value=select.dataset.saved;feedback.textContent=err.message;

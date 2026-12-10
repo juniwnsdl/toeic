@@ -61,6 +61,7 @@ export function explanationBody(text,answer,esc){
     if(!lines?.length)continue;
     const title=sections.find(s=>s[0]===key)[1];
     if(key==='history')parts.push('<details class="explain-history"><summary>'+title+'</summary>'+paragraphs(lines)+'</details>');
+    else if(key==='evidence')parts.push(section(title,'<div class="evidence-text">'+paragraphs(lines)+'</div>',key));
     else parts.push(section(title,paragraphs(lines),key));
   }
   return '<div class="study-explanation">'+parts.join('')+'</div>';

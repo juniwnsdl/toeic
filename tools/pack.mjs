@@ -38,6 +38,14 @@ export function slots(week) {
     return (i === 1 || i === 3 ? ['AM','PM'] : ['AM']).map(slot => ({date,slot}));
   }).flat();
 }
+export function sessionNumber(session) {
+  const firstWeek='2026-12-07', week=weekOf(session.date);
+  if(week<firstWeek)return null;
+  const schedule=slots(week);
+  const position=schedule.findIndex(s=>sessionId(s)===sessionId(session));
+  if(position<0)return null;
+  return (Date.parse(week)-Date.parse(firstWeek))/(7*dayMs)*schedule.length+position+1;
+}
 export const pm = process.env.TOEIC_EVENING_TIME || '19:00';
 assert(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(pm),'저녁 회차 시각 형식은 HH:MM입니다.');
 export const releaseAt = s => s.date + 'T' + (s.slot === 'AM' ? '09:30' : pm) + ':00+09:00';

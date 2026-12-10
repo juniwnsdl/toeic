@@ -36,15 +36,39 @@ const monthDay=date=>Number(date.slice(5,7))+'월 '+Number(date.slice(-2))+'일'
 const shortDate=date=>Number(date.slice(5,7))+'. '+Number(date.slice(-2))+'.';
 const num=value=>String(value).padStart(2,'0');
 const arrow='<span aria-hidden="true">→</span>';
+const completedIcon='<svg class="entry-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.6 2.6L16 9"/></svg>';
+const speech=window.speechSynthesis;
+function pronunciationButton(text,label='발음 듣기'){
+ return speech&&typeof window.SpeechSynthesisUtterance==='function'&&text?.trim()
+   ?`<button type="button" class="pronunciation" data-speak="${esc(text)}" aria-label="${esc(text)} ${label}" title="${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Zm4 4a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></svg></button>`:'';
+}
+let speaking;
+function pronounce(text){
+ const utterance=new SpeechSynthesisUtterance(text);
+ utterance.lang='en-US';
+ utterance.rate=0.9;
+ utterance.onend=()=>{if(speaking===utterance)speaking=null;};
+ utterance.onerror=({error})=>{
+   if(speaking!==utterance)return;
+   speaking=null;
+   if(error!=='canceled'&&error!=='interrupted')notify('발음을 재생할 수 없어요. 기기의 영어 음성 설정을 확인해 주세요.');
+ };
+ speech.cancel();
+ speaking=utterance;
+ speech.speak(utterance);
+}
 function weekSchedule(rows){
  return Array.from({length:7},(_,i)=>{
    const date=shift(home.week,i), today=date===home.today;
    const entries=rows.filter(s=>s.date===date).map(s=>{
      const active=['open','started','done','source'].includes(s.state);
+     const series=s.number?s.number+'회':'';
      const title=slotName(s.slot)+' '+s.release.slice(11,16);
      const label=s.state==='locked'?'공개 예정':s.state==='started'?'이어서 풀기':s.state==='done'?'결과 보기':s.state==='open'?'풀기':stateText[s.state];
-     const body=`<span class="entry-time">${s.release.slice(11,16)}${s.rc?` <span class="entry-count">· ${s.rc}문항</span>`:''}</span><span class="entry-status">${label}${active?arrow:''}</span>`;
-     return active?`<button class="entry live" data-study="${esc(s.id)}" aria-label="${weekday(date)}요일 ${title} ${label}">${body}</button>`:`<div class="entry">${body}</div>`;
+     const status=label+(active?arrow:'');
+     const body=`<span class="entry-time">${series?`<strong class="entry-number">${series}</strong>`: ''}<span class="entry-meta">${s.release.slice(11,16)}${s.rc?` <span class="entry-count">· ${s.rc}문항</span>`:''}${s.state==='done'?completedIcon:''}</span></span><span class="entry-status">${status}</span>`;
+     const action=s.state==='done'?'완료 · 결과 보기':label;
+     return active?`<button class="entry live${today&&s.state==='open'?' current-entry':''}${s.state==='done'?' completed-entry':''}" data-study="${esc(s.id)}" aria-label="${series} ${weekday(date)}요일 ${title} ${action}"${s.state==='done'?' title="완료 · 결과 보기"':''}>${body}</button>`:`<div class="entry">${body}</div>`;
    }).join('');
    return `<li class="agenda-day${today?' is-today':''}"><div class="day-date"><time datetime="${date}"${today?' aria-current="date"':''}>${shortDate(date)} ${weekday(date)}</time></div><div class="entries">${entries}</div></li>`;
  }).join('');
@@ -54,12 +78,14 @@ async function withToday(data){
  const viewer=data.me?.id||null;
  const isCurrentWeek=data.today>=data.week&&data.today<=shift(data.week,6);
  if(!isCurrentWeek&&todayCache?.date===data.today&&todayCache.viewer===viewer&&Date.now()-todayCache.time<60000){
-   return {...data,todaysSessions:todayCache.sessions};
+   return {...data,todaysSessions:todayCache.sessions,dailyVocabulary:todayCache.vocabulary};
  }
  const current=isCurrentWeek?data:await api('home');
- const sessions=(current.me?.id||null)===viewer?current.sessions.filter(s=>s.date===data.today):[];
- todayCache={viewer,date:data.today,time:Date.now(),sessions};
- return {...data,todaysSessions:sessions};
+ const sameViewer=(current.me?.id||null)===viewer;
+ const sessions=sameViewer?current.sessions.filter(s=>s.date===data.today):[];
+ const vocabulary=sameViewer?current.dailyVocabulary:null;
+ todayCache={viewer,date:data.today,time:Date.now(),sessions,vocabulary};
+ return {...data,todaysSessions:sessions,dailyVocabulary:vocabulary};
 }
 function todayPractice(){
  const sessions=home.todaysSessions.filter(s=>s.state!=='missing');
@@ -78,10 +104,34 @@ function todayPractice(){
    const labels={P5:'Part 5 단문 빈칸',P6:'Part 6 장문 빈칸',P7S:'Part 7 단일 지문',P7M:'Part 7 복수 지문'};
    const breakdown=Object.entries(labels).filter(([part])=>session.partCounts?.[part])
      .map(([part,label])=>label+' '+session.partCounts[part]+'문항').join(' · ');
-   subtitle=`<p class="muted">RC ${session.rc}문항${breakdown?' · '+breakdown:''}</p>
+   subtitle=`<p class="muted">${breakdown}</p>
      <p class="muted">리딩 끝에는 내 오답노트에서 최대 2문제를 다시 풀어요. 제출 후 단어 퀴즈 ${session.quiz}문항에는 내 단어장 복습이 최대 5개 더해져요.</p>`;
  }
- return `<section class="welcome"><div><p class="today-label">오늘의 회차${session?' · '+monthDay(session.date):''}</p><h1>${title}</h1>${subtitle}</div>${action}</section>`;
+ const counts=session&&!session.originalUrl?`<span>RC ${session.rc}문항 · 단어 퀴즈 ${session.quiz}문항</span>`:'';
+ return `<section class="welcome" aria-labelledby="today-heading"><div class="today-label"><span>오늘의 회차${session?.number?' · '+session.number+'회':''}${session?' · '+monthDay(session.date):''}</span>${counts}</div><div class="welcome-content"><div><h1 id="today-heading">${title}</h1>${subtitle}</div>${action}</div></section>`;
+}
+const mobileVocab={date:null,index:0};
+function vocabularySlides({words,phrases}){
+ return [...words.map(card=>({...card,kind:'단어'})),...phrases.map(card=>({...card,kind:'숙어'}))];
+}
+function vocabularySlide({kind,en,ko}){
+ return `<div><p class="vocab-type">${kind}</p><h3 lang="en">${esc(en)}</h3><p>${esc(ko)}</p></div>${pronunciationButton(en)}`;
+}
+function mobileVocabulary(vocabulary){
+ const slides=vocabularySlides(vocabulary);
+ if(mobileVocab.date!==home.today){mobileVocab.date=home.today;mobileVocab.index=0;}
+ mobileVocab.index=Math.min(mobileVocab.index,Math.max(0,slides.length-1));
+ const controls=slides.length>1?`<div class="vocab-controls"><button type="button" data-vocab-step="-1" aria-label="이전 단어·숙어">‹</button><span class="vocab-counter">${mobileVocab.index+1} / ${slides.length}</span><button type="button" data-vocab-step="1" aria-label="다음 단어·숙어">›</button></div>`:'';
+ const body=slides.length?vocabularySlide(slides[mobileVocab.index]):`<p class="muted">${esc(vocabulary.wordsMessage)}</p>`;
+ return `<section class="mobile-vocabulary" aria-labelledby="mobile-vocab-title"><header><h2 id="mobile-vocab-title">오늘의 단어 · 숙어</h2>${controls}</header><article class="vocab-slide" aria-live="polite">${body}</article>${!vocabulary.words.length&&slides.length?`<p class="micro">${esc(vocabulary.wordsMessage)}</p>`:''}</section>`;
+}
+function vocabularyCards(vocabulary){
+ if(!vocabulary)return '';
+ const group=(title,cards,kind,message)=>{
+   const body=cards.length?`<dl class="daily-cards ${kind}">${cards.map(({en,ko})=>`<div><dt><span lang="en">${esc(en)}</span>${pronunciationButton(en)}</dt><dd>${esc(ko)}</dd></div>`).join('')}</dl>`:`<p class="muted">${esc(message)}</p>`;
+   return `<section><h2>${title}</h2>${body}</section>`;
+ };
+ return '<div class="daily-vocabulary">'+group('오늘의 단어',vocabulary.words,'daily-words',vocabulary.wordsMessage)+group('오늘의 숙어',vocabulary.phrases,'daily-phrases')+'</div>'+mobileVocabulary(vocabulary);
 }
 function progressHome(){
  const rows=home.sessions,registered=rows.filter(s=>s.rc&&s.state!=='source');
@@ -101,6 +151,7 @@ function progressHome(){
    <div><dt>학습 완료</dt><dd>${home.me&&finished.length?finished.length+'<small>회</small>':noSubmission}</dd></div>
    <div><dt>평균 정답률</dt><dd>${accuracy}</dd></div></dl></section>
    ${todayPractice()}
+   ${vocabularyCards(home.dailyVocabulary)}
    <section class="schedule week-layout"><div class="weeknav">
    <button type="button" data-week="-7" aria-label="이전 주"><span aria-hidden="true">‹</span><span>이전 주</span></button>
    <div class="schedule-period"><h2>주간 학습 일정</h2><p>${range}</p></div>
@@ -189,7 +240,7 @@ function noteToolbar(){
  const final=section==='quiz'&&study.quizSubmitted;
  const nextView=section==='rc'?'words':'quiz';
  const nextLabel=section==='rc'?'단어·표현 보기':study.quizSubmitted?'단어 퀴즈 결과 보기':'단어 퀴즈로 가기';
- const save='<button type="button" id="save-notes" disabled class="'+(final?'primary':'secondary')+'">지금 저장</button>';
+ const save='<button type="button" id="save-notes" disabled class="'+(final?'primary':'secondary')+'">'+(final?'선택 항목 저장':'지금 저장')+'</button>';
  const details='<details class="note-basket"><summary>담은 항목</summary><div class="basket-items"></div><label class="note-choice"><input type="checkbox" id="all-notes">화면 항목 전체 선택</label>'+(study.submitted&&!final?save:'')+'</details>';
  const action=study.submitted&&section!=='quiz'?'<button type="button" class="primary" data-view="'+nextView+'">'+nextLabel+' →</button>':final? save+'<a class="secondary" href="#home" id="finish-study">학습 홈으로</a>':'';
  return '<section class="note-collection"><div class="ink-list"></div><div class="note-toolbar study-actions">'+details+'<div class="study-next">'+action+'</div><p role="status" class="note-feedback"></p></div></section>';
@@ -255,7 +306,8 @@ function renderQuestion(q,index,quiz,chosen,done){
  const verdict=!chosen?'미응답':chosen===q.answer?'정답':'오답';
  const addMistake=gradedRC&&chosen!==q.answer?noteCheckbox('mistake',index,'오답노트에 담기',no+'번 오답노트에 담기'):'';
  const header=gradedRC?`<div class="graded-question-bar"><div>${number}<span class="question-result ${chosen===q.answer?'':'unanswered'}">${verdict}</span></div>${addMistake}</div>`:number;
- return `<article class="question" id="item-${index}" tabindex="-1"><div class="question-title${gradedRC?' graded-question-title':''}">${header}<h3 id="stem-${index}" ${quiz?'':'data-highlight-field="q:'+index+'"'} ${quiz&&!q.forward?'':'lang="en"'}>${esc(label)}</h3></div><div class="choices" ${done?'':'role="radiogroup" aria-labelledby="stem-'+index+'"'}>${options}</div>${done?`<div class="answer-review">${quiz&&!chosen?'<span class="unanswered">미응답</span>':''}${review(q,quiz,chosen)}</div>`:''}</article>`;
+ const longOptions=!quiz&&!done&&q.options.some(option=>option.en.trim().length>48);
+ return `<article class="question" id="item-${index}" tabindex="-1"><div class="question-title${gradedRC?' graded-question-title':''}">${header}<h3 id="stem-${index}" ${quiz?'':'data-highlight-field="q:'+index+'"'} ${quiz&&!q.forward?'':'lang="en"'}>${esc(label)}</h3></div><div class="choices${longOptions?' sentence-choices':''}" ${done?'':'role="radiogroup" aria-labelledby="stem-'+index+'"'}>${options}</div>${done?`<div class="answer-review">${quiz&&!chosen?'<span class="unanswered">미응답</span>':''}${review(q,quiz,chosen)}</div>`:''}</article>`;
 }
 function questionPage(){
  if(!study)return;
@@ -264,27 +316,34 @@ function questionPage(){
  const date=s.id.slice(0,10);
  const back='<a class="back" href="#home"><span aria-hidden="true">←</span> 주간 리딩</a>';
  const title=vocab?'단어와 표현':quiz?'단어 퀴즈':s.submitted?'RC 채점 결과':weekday(date)+'요일 '+slotName(s.id.slice(-2))+' 리딩';
- const score=s.submitted?`<div class="result-line"><b>${s.score}<small> / ${s.rc.length} 정답</small></b><span>정답률 ${Math.round(100*s.score/s.rc.length)}%</span><button class="text-action" id="retake">다시 풀기 ↗</button></div>`:'';
- const history=s.previousScores?.length?`<p class="micro">이전 RC 점수 · ${s.previousScores.map(v=>v+'/'+s.rc.length).join(', ')}</p>`:'';
+ const score=section==='rc'&&s.submitted?`<div class="result-line study-score"><b>${s.score}<small> / ${s.rc.length} 정답</small></b><span>정답률 ${Math.round(100*s.score/s.rc.length)}%</span><button class="text-action" id="retake">다시 풀기 ↗</button></div>`:'';
+ const history=section==='rc'&&s.previousScores?.length?`<p class="micro">이전 RC 점수 · ${s.previousScores.map(v=>v+'/'+s.rc.length).join(', ')}</p>`:'';
  const nav=s.submitted?`<nav aria-label="제출 후 학습" class="review-nav">${[['rc','문제와 해설'],['words','단어·표현'],['quiz','단어 퀴즈']].map(([key,label])=>`<button data-view="${key}" ${section===key?'aria-current="page"':''}>${label}</button>`).join('')}</nav>`:'';
- const heading=`${back}<header class="exam-heading"><p class="kicker">Day ${s.day} <i></i> ${monthDay(date)} (${weekday(date)}) <i></i> ${slotName(s.id.slice(-2))}</p><h1>${title}</h1>${score}${history}</header>${nav}`;
- if(vocab){app.innerHTML=`<div class="exam">${heading}<section class="word-section"><h2>신규 단어 <small>${s.words.length}</small></h2>${vlist(s.words,'word')}</section><section class="word-section"><h2>함께 자주 쓰는 표현 <small>${s.collocations.length}</small></h2>${vlist(s.collocations,'expression')}</section>${noteToolbar()}</div>`;drawInk();syncNotePanel();return;}
+ const heading=`${back}<header class="exam-heading"><p class="kicker">${s.number?s.number+'회 <i></i> ':''}Day ${s.day} <i></i> ${monthDay(date)} (${weekday(date)}) <i></i> ${slotName(s.id.slice(-2))}</p><h1>${title}</h1>${score}${history}</header>${nav}`;
+ if(vocab){app.innerHTML=`<div class="exam study-followup">${heading}<section class="word-section"><h2>신규 단어 <small>${s.words.length}</small></h2>${vlist(s.words,'word')}</section><section class="word-section"><h2>함께 자주 쓰는 표현 <small>${s.collocations.length}</small></h2>${vlist(s.collocations,'expression')}</section>${noteToolbar()}</div>`;drawInk();syncNotePanel();return;}
  const count=answers.filter(Boolean).length;
- const toolbar=done?(quiz?`<div class="quiz-result">퀴즈 결과 <strong>${s.quizScore} / ${items.length}</strong></div>`:''):`<div class="exam-progress"><span id="response-count">${count} / ${items.length} 응답</span><progress id="progress" max="${items.length}" value="${count}" aria-label="응답 진행률"></progress><button class="text-action" id="first-blank" ${count===items.length?'disabled':''}>미응답으로 ↓</button></div>`;
+ const solvingRC=!quiz&&!done;
+ const countLabel=`<span id="response-count">${count} / ${items.length} 응답</span>`;
+ const meter=`<progress id="progress" max="${items.length}" value="${count}" aria-label="응답 진행률"></progress>`;
+ const firstBlank=`<button class="text-action" id="first-blank" ${count===items.length?'disabled':''}>미응답으로 ↓</button>`;
+ const sessionHeading=solvingRC?`<div class="solve-session"><a class="back" href="#home"><span aria-hidden="true">←</span> 학습 홈</a><h1>${title}${s.number?' · '+s.number+'회':''}</h1></div>`:'';
+ const toolbar=done?(quiz?`<div class="study-score quiz-result"><b>${s.quizScore}<small> / ${items.length} 정답</small></b><span>퀴즈 결과</span></div>`:''):
+   `<header class="solve-bar"><div class="solve-controls">${sessionHeading}<div class="solve-actions">${countLabel}${firstBlank}<button id="submit" class="primary" type="button" ${quiz&&count!==items.length?'disabled':''}>${quiz?'채점하기':'제출하기'}</button></div></div>${meter}<p id="save-status" class="micro" role="status">${count?'답안 저장됨':'보기 선택 시 자동 저장'}</p></header>`;
  const question=i=>renderQuestion(items[i],i,quiz,answers[i],done);
  const docs=new Map(s.passages.map(p=>[p.id,p]));
- const body=quiz?items.map((_,i)=>question(i)).join(''):questionGroups(items).map(g=>{
+ const body=quiz?items.map((_,i)=>question(i)).join(''):questionGroups(items).map((g,index,groups)=>{
    const range=g.indices.length>1?items[g.indices[0]].no+'–'+items[g.indices.at(-1)].no:items[g.indices[0]].no;
    const expand=done&&g.indices.some(i=>answers[i]!==items[i].answer);
    const passages=g.passages.map((id,i)=>passageMarkup(docs.get(id),i,g.passages.length>1,done,expand)).join('');
-   return `<section class="part"><div class="part-heading"><div><h2 lang="en">Part ${partNumbers[g.part]}</h2><span>${partTitles[g.part]}</span></div><small>${range}번</small></div>${passages?'<div class="reading">'+passages+'</div>':''}${g.indices.map(question).join('')}</section>`;
+   const newPart=index>0&&partNumbers[g.part]!==partNumbers[groups[index-1].part];
+   return `<section class="part${newPart?' part-transition':''}"><div class="part-heading"><div><h2 lang="en">Part ${partNumbers[g.part]}</h2><span>${partTitles[g.part]}</span></div><small>${range}번</small></div>${passages?'<div class="reading">'+passages+'</div>':''}${g.indices.map(question).join('')}</section>`;
  }).join('');
- const footer=done?'':`<footer class="exam-end"><p id="save-status" class="micro" role="status">${count?'답안 저장됨':'보기 선택 시 자동 저장'}</p><button id="submit" class="primary" ${quiz&&count!==items.length?'disabled':''}>${quiz?'단어 퀴즈 채점하기':'제출하고 채점하기'} ${arrow}</button></footer>`;
- app.innerHTML=`<div class="exam">${heading}${toolbar}${body}<section class="personal-review" aria-label="개인 복습"></section>${noteToolbar()}${footer}</div>`;
+ const examStyle=solvingRC?'solving-rc':quiz&&!done?'study-followup solving-quiz':'study-followup';
+ app.innerHTML=`<div class="exam ${examStyle}">${solvingRC?'':heading}${toolbar}${body}<section class="personal-review" aria-label="개인 복습"></section>${noteToolbar()}</div>`;
  mountPersonalReview(app.querySelector('.personal-review'),{api,esc,viewer:home.me.id,study:s,section,done,enqueue:action=>{answerWrites=answerWrites.then(action);}});
  drawInk();syncNotePanel();
 }
-function vlist(rows,kind){return `<dl class="word-list">${rows.map((w,i)=>`<div><dt lang="en">${noteCheckbox(kind,i,w.en,w.en+' 선택')}</dt><dd>${esc(w.ko)}<p lang="en">${esc(w.exampleEn)}</p></dd></div>`).join('')}</dl>`;}
+function vlist(rows,kind){return `<dl class="word-list">${rows.map((w,i)=>`<div><dt>${noteCheckbox(kind,i,w.en,w.en+' 선택')}</dt><dd class="word-meaning">${esc(w.ko)}</dd><dd class="word-audio">${pronunciationButton(w.en)}</dd>${w.exampleEn?`<dd class="word-example pronunciation-line"><span lang="en">${esc(w.exampleEn)}</span>${pronunciationButton(w.exampleEn,'예문 듣기')}</dd>`:''}</div>`).join('')}</dl>`;}
 const noteKey=input=>input.dataset.note+'-'+input.dataset.item;
 function syncNotePanel(){
  const bar=app.querySelector('.note-toolbar');
@@ -428,7 +487,7 @@ async function refresh(){
    const {showNotebook}=await import('/notebook.js');
    if(seq!==renderSeq||page()!==route)return;
    home={...home,...identity};setNav(route);
-   showNotebook(app,{me:identity.me,openProfile,api,esc,onSessionChange:refresh});return;
+   showNotebook(app,{me:identity.me,openProfile,api,esc,pronunciationButton,onSessionChange:refresh});return;
  }
  const selected=await api('home'+(week?'?week='+encodeURIComponent(week):''));
  const data=route==='study'||route==='packs'?selected:await withToday(selected);if(seq!==renderSeq)return;home=data;week=home.week;
@@ -449,7 +508,18 @@ async function refresh(){
 }
 app.addEventListener('click',async event=>{
  const el=event.target.closest('button');
+ if(el?.dataset.speak){pronounce(el.dataset.speak);return;}
  if(!el||el.disabled||work)return;
+ if(el.dataset.vocabStep){
+   const slides=vocabularySlides(home.dailyVocabulary);
+   if(slides.length>1){
+     mobileVocab.index=(mobileVocab.index+Number(el.dataset.vocabStep)+slides.length)%slides.length;
+     const carousel=el.closest('.mobile-vocabulary');
+     carousel.querySelector('.vocab-counter').textContent=(mobileVocab.index+1)+' / '+slides.length;
+     carousel.querySelector('.vocab-slide').innerHTML=vocabularySlide(slides[mobileVocab.index]);
+   }
+   return;
+ }
  if(el.dataset.erase){changeInk({action:'remove',key:Number(el.dataset.erase)});return;}
  if(el.id==='save-notes'){await answerWrites;await storeSelectedNotes();return;}
  if(el.id==='retry'){await refresh();return;}
@@ -504,7 +574,7 @@ setInterval(async()=>{
  try{
    const current=await withToday(await api('home?week='+week));
    if(page()!=='home'||current.week!==week||dialog.open)return;
-   if(JSON.stringify([current.sessions,current.today,current.me,current.packSource,current.todaysSessions])!==JSON.stringify([home.sessions,home.today,home.me,home.packSource,home.todaysSessions])){home=current;setNav('home');progressHome();}
+   if(JSON.stringify([current.sessions,current.today,current.me,current.packSource,current.todaysSessions,current.dailyVocabulary])!==JSON.stringify([home.sessions,home.today,home.me,home.packSource,home.todaysSessions,home.dailyVocabulary])){home=current;setNav('home');progressHome();}
  }catch{}
 },10000);
 refresh().then(()=>{if(!home?.me)openProfile();});

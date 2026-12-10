@@ -126,6 +126,38 @@ export async function readNotebook(user,params){
     next:result.has_more?result.next_cursor:null,statuses:schema.statusOptions};
 }
 
+// Both learner profiles share only the daily word cards from the first wordbook.
+async function loadFirstWordPool(){
+  const words=[];
+  const params=new URLSearchParams({kind:'words'});
+  let cursor;
+  do{
+    if(cursor)params.set('cursor',cursor);
+    const page=await readNotebook('first',params);
+    for(const row of page.rows){
+      const en=row.title.trim(),ko=row.meaning.trim();
+      if(en&&ko)words.push({en,ko});
+    }
+    cursor=page.next;
+  }while(cursor);
+  return words;
+}
+
+let wordPoolCache;
+export function firstWordPool(){
+  if(wordPoolCache&&wordPoolCache.until>Date.now())return wordPoolCache.promise;
+  const entry={until:Infinity};
+  entry.promise=loadFirstWordPool().then(words=>{
+    entry.until=Date.now()+15*60000;
+    return words;
+  }).catch(()=>{
+    entry.until=Date.now()+60000;
+    return null;
+  });
+  wordPoolCache=entry;
+  return entry.promise;
+}
+
 export async function updateWordStatus(user,entry,status){
   assert(Object.hasOwn(databases,user),'학습자를 선택해 주세요.',401);
   assert(isUUID(entry),'단어 주소를 확인해 주세요.',400);

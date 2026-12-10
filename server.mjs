@@ -1,6 +1,7 @@
 import {editHighlight} from './tools/highlights.mjs';
+import {dailyVocabulary} from './tools/daily-vocabulary.mjs';
 import {loadWeek} from './tools/notion.mjs';
-import {readNotebook,saveNotebook,updateWordStatus} from './tools/notebook.mjs';
+import {firstWordPool,readNotebook,saveNotebook,updateWordStatus} from './tools/notebook.mjs';
 import {source as studySource,syncAttempts,weekProgress,writeNotes,writeAttempt} from './tools/study-records.mjs';
 import {newReview,selectReview,chooseReview,gradeReview,publicReview,markReviewIssues} from './tools/personal-review.mjs';
 import http from 'node:http';
@@ -9,7 +10,7 @@ import fs from 'node:fs';
 import {createHash, randomInt} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {root,dataRoot,recordKey,inbox,assert,maxBytes,letters,sessionId,weeks,slots,readPack,ingest,inspection,parseText,readInput,releaseAt,isOpen,kstDate,weekOf,dayNumber,atomicJson,isDate,pm} from './tools/pack.mjs';
+import {root,dataRoot,recordKey,inbox,assert,maxBytes,letters,sessionId,sessionNumber,weeks,slots,readPack,ingest,inspection,parseText,readInput,releaseAt,isOpen,kstDate,weekOf,dayNumber,atomicJson,isDate,pm} from './tools/pack.mjs';
 
 const local=path.join(dataRoot,'.local');
 const profiles={
@@ -89,8 +90,8 @@ export function scanInbox() {
   }
 }
 async function directory(week,id) {
-  const current=kstDate();
-  const data=await loadWeek(week);
+  const now=Date.now(),current=kstDate(now),isCurrent=week===weekOf(current);
+  const [data,wordPool]=await Promise.all([loadWeek(week),isCurrent&&id?firstWordPool():null]);
   const progress=records(id);
   const remote=id&&studySource()?await weekProgress(id,data.sessions):{};
   const sessions=slots(week).map(s=>{
@@ -98,12 +99,17 @@ async function directory(week,id) {
     const original=hasLocalPaper && !process.env.NOTION_TOKEN && !supplied && key==='2026-12-07-AM' && isOpen(s);
     const partCounts={};
     for(const question of supplied?.rc??[])partCounts[question.part]=(partCounts[question.part]||0)+1;
-    return {...s,id:key,partCounts,rc:supplied?.rc.length??(original?17:0),words:supplied?.words.length??0,quiz:supplied?.newQuiz.length??0,difficulty:supplied?.difficulty??(original?'중급+':null),
+    return {...s,id:key,number:sessionNumber(s),partCounts,rc:supplied?.rc.length??(original?17:0),words:supplied?.words.length??0,quiz:supplied?.newQuiz.length??0,difficulty:supplied?.difficulty??(original?'중급+':null),
       originalUrl:original?'/TOEIC-Day27-RC.html':null,
       release:releaseAt(s),state:original?'source':!supplied?'missing':!isOpen(s)?'locked':attempt?.submitted?'done':attempt?'started':'open',
       score:attempt?.submitted?attempt.score:null};
   });
-  return {week,today:current,pm,packSource:process.env.NOTION_TOKEN?'notion':'local',availableWeeks:[...new Set([weekOf(current),...weeks()])].sort().reverse(),sessions,
+  const vocabulary=isCurrent?dailyVocabulary(data.sessions,wordPool,now):undefined;
+  if(vocabulary&&!vocabulary.words.length){
+    vocabulary.wordsMessage=!id?'학습자를 선택하면 오늘의 단어를 볼 수 있어요.':
+      wordPool===null?'단어장을 불러오지 못했어요. 잠시 후 다시 확인해 주세요.':'오늘 표시할 단어가 없어요.';
+  }
+  return {week,today:current,pm,dailyVocabulary:vocabulary,packSource:process.env.NOTION_TOKEN?'notion':'local',availableWeeks:[...new Set([weekOf(current),...weeks()])].sort().reverse(),sessions,
     profiles:accounts.map(profileInfo),me:id?profileInfo(id):null,inbox:id==='first'?[...inboxState.values()].slice(-6).map(({stamp,...row})=>row):[]};
 }
 async function getSession(key) {
@@ -122,7 +128,7 @@ function pool(s) {
   });
 }
 function view(s,a,day) {
-  const base={highlights:a.highlights||[],id:sessionId(s),day,difficulty:s.difficulty,lastQuestion:a.lastQuestion,previousScores:(a.previous||[]).map(p=>p.score),started:a.started,submitted:a.submitted,answers:a.answers,
+  const base={highlights:a.highlights||[],id:sessionId(s),number:sessionNumber(s),day,difficulty:s.difficulty,lastQuestion:a.lastQuestion,previousScores:(a.previous||[]).map(p=>p.score),started:a.started,submitted:a.submitted,answers:a.answers,
     passages:s.passages.map(p=>a.submitted?p:{id:p.id,en:p.en}),
     rc:s.rc.map(q=>a.submitted?q:{no:q.no,part:q.part,stemEn:q.stemEn,passageIds:q.passageIds,options:q.options.map(o=>({en:o.en}))})};
   if(a.submitted) Object.assign(base,{score:a.score,words:s.words,collocations:s.collocations,notebookSaved:a.notebookSaved||[],
